@@ -1,0 +1,194 @@
+import { expect, test } from "@playwright/test";
+import { ARTICLE_TTL } from "../src/news";
+
+test("opens and refreshes an in-app article at mobile width", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  let articleRequests = 0;
+  await page.route("**/api/articles/demo-nba", async (route) => {
+    articleRequests++;
+    await route.continue();
+  });
+  await page.goto("/");
+  const nba = page.getByRole("button", { name: "若手ガードが終盤に連続得点" });
+  const bLeague = page.getByRole("button", {
+    name: "ホームチームが延長戦を制す",
+  });
+  await expect(bLeague).toBeVisible();
+  const thumbnail = nba.locator("img");
+  await expect(thumbnail).toBeVisible();
+  await expect
+    .poll(() =>
+      thumbnail.evaluate(
+        (element) => (element as HTMLImageElement).naturalWidth,
+      ),
+    )
+    .toBeGreaterThan(0);
+  expect((await thumbnail.boundingBox())?.width).toBeLessThanOrEqual(96);
+  await expect(page.getByRole("navigation", { name: "リーグ" })).toHaveCount(0);
+  await nba.click();
+  await expect(page.getByRole("button", { name: "一覧に戻る" })).toHaveCount(0);
+  const image = page.getByRole("img", {
+    name: "屋内コートでゴールに向かうバスケットボールのイメージ",
+  });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() =>
+      image.evaluate((element) => (element as HTMLImageElement).naturalWidth),
+    )
+    .toBeGreaterThan(0);
+  await expect(page.getByText("チームは残り時間を守り切った。")).toBeVisible();
+  await expect(page.getByRole("link", { name: "原文を読む" })).toHaveAttribute(
+    "href",
+    "https://example.com/nba",
+  );
+  await page.goBack();
+  await nba.click();
+  await expect(page.getByText("チームは残り時間を守り切った。")).toBeVisible();
+  expect(articleRequests).toBe(1);
+
+  await page.evaluate((ttl) => {
+    const key = "basketball-news:v5:/api/articles/demo-nba";
+    const value = JSON.parse(sessionStorage.getItem(key) ?? "{}");
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({ ...value, savedAt: Date.now() - ttl }),
+    );
+  }, ARTICLE_TTL);
+  await page.goBack();
+  const refreshed = page.waitForResponse("**/api/articles/demo-nba");
+  await nba.click();
+  await refreshed;
+  expect(articleRequests).toBe(2);
+});
+
+test("keeps a cached article visible when refresh fails", async ({ page }) => {
+  await page.goto("/");
+  const title = page.getByRole("button", {
+    name: "若手ガードが終盤に連続得点",
+  });
+  const body = page.getByText("チームは残り時間を守り切った。");
+  await title.click();
+  await expect(body).toBeVisible();
+  await page.goBack();
+
+  await page.evaluate(() => {
+    const key = "basketball-news:v5:/api/articles/demo-nba";
+    const cached = JSON.parse(sessionStorage.getItem(key) ?? "{}");
+    sessionStorage.setItem(key, JSON.stringify({ ...cached, savedAt: 0 }));
+  });
+  await page.route("**/api/articles/demo-nba", (route) =>
+    route.fulfill({ status: 502 }),
+  );
+  await title.click();
+  await expect(page.getByRole("button", { name: "再試行" })).toBeVisible();
+  await expect(body).toBeVisible();
+});
+
+test("renders RSS content as text without embedded elements", async ({
+  page,
+}) => {
+  await page.route("**/api/articles/demo-nba", (route) =>
+    route.fulfill({
+      json: {
+        rssContent:
+          "<p>前半は接戦でした。</p><script>throw new Error('must not run')</script><p>後半は逆転しました。</p>",
+        author: "配信元の記者",
+      },
+    }),
+  );
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "若手ガードが終盤に連続得点" })
+    .click();
+  await expect(page.getByText("前半は接戦でした。")).toBeVisible();
+  await expect(page.getByText("後半は逆転しました。")).toBeVisible();
+  await expect(page.getByText("配信元の記者")).toBeVisible();
+  await expect(page.locator("article script")).toHaveCount(0);
+});
+
+test("downloads only visible thumbnails and always shows an article image", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 360 });
+  const imageRequests: string[] = [];
+  const first = {
+    id: "demo-nba",
+    league: "NBA",
+    title: "記事 1",
+    publisher: "サンプル",
+    publishedAt: "2026-12-09T02:00:00Z",
+    url: "https://example.com/nba",
+  };
+  const items = Array.from({ length: 32 }, (_, index) => ({
+    ...first,
+    id: index === 0 ? first.id : `item-${index}`,
+    title: `記事 ${index + 1}`,
+    thumbnailUrl:
+      index === 1
+        ? undefined
+        : index === 2
+          ? "/bad-image.png"
+          : `/images/demo-basketball.png?index=${index}`,
+  }));
+  await page.route("**/api/news", (route) =>
+    route.fulfill({
+      json: { unavailable: [], items: items.slice(0, 20), nextCursor: "next" },
+    }),
+  );
+  let nextRequests = 0;
+  await page.route("**/api/news?after=next", (route) => {
+    nextRequests++;
+    return route.fulfill({ json: { unavailable: [], items: items.slice(20) } });
+  });
+  await page.route("**/images/demo-basketball.png?index=*", (route) => {
+    imageRequests.push(
+      new URL(route.request().url()).searchParams.get("index") ?? "",
+    );
+    return route.continue();
+  });
+  await page.route("**/api/articles/demo-nba", (route) =>
+    route.fulfill({
+      json: {
+        paragraphs: ["本文"],
+        image: { url: "/bad-image.png", alt: "壊れた画像" },
+      },
+    }),
+  );
+  await page.route("**/bad-image.png", (route) => route.abort());
+  await page.goto("/");
+  await expect.poll(() => imageRequests.includes("0")).toBe(true);
+  for (const title of ["記事 2", "記事 3"]) {
+    const image = page
+      .getByRole("button", { name: title, exact: true })
+      .locator("img");
+    await expect(image).toHaveAttribute("src", "/images/demo-basketball.png");
+    await expect
+      .poll(() =>
+        image.evaluate((node) => (node as HTMLImageElement).naturalWidth),
+      )
+      .toBeGreaterThan(0);
+  }
+  const last = page.getByRole("button", { name: "記事 32" });
+  await expect(page.locator(".headlines li")).toHaveCount(20);
+  await expect(last).toHaveCount(0);
+  expect(nextRequests).toBe(0);
+  await page.locator(".news-page-marker").scrollIntoViewIfNeeded();
+  await expect(page.locator(".headlines li")).toHaveCount(32);
+  expect(nextRequests).toBe(1);
+  await expect(last.locator("img")).toHaveCount(0);
+  expect(imageRequests).not.toContain("31");
+  await last.scrollIntoViewIfNeeded();
+  await expect.poll(() => imageRequests.includes("31")).toBe(true);
+  await page.getByRole("button", { name: "記事 1", exact: true }).click();
+  const fallback = page.getByRole("img", {
+    name: "バスケットボールのイメージ画像",
+  });
+  await expect(fallback).toBeVisible();
+  await expect
+    .poll(() =>
+      fallback.evaluate((image) => (image as HTMLImageElement).naturalWidth),
+    )
+    .toBeGreaterThan(0);
+});

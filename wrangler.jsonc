@@ -1,0 +1,13 @@
+{
+  "name": "basketball-news",
+  "compatibility_date": "2026-12-05",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "main": "./server/worker.ts",
+  "vars": { "DEMO_MODE": "true" },
+  "assets": {
+    "directory": "./dist/",
+    "run_worker_first": ["/api/*"]
+  }
+}

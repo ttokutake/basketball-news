@@ -1,0 +1,25 @@
+export type League = "NBA" | "Bリーグ";
+
+export type Headline = {
+  id: string;
+  league: League;
+  title: string;
+  publisher: string;
+  publishedAt: string;
+  url: string;
+  thumbnailUrl?: string;
+};
+
+export type News = {
+  items: Headline[];
+  unavailable: string[];
+  nextCursor?: string;
+};
+export type Article = {
+  paragraphs: string[];
+  fromRss?: boolean;
+  author?: string;
+  image?: { url: string; alt: string };
+};
+export const NEWS_TTL = 15 * 60_000;
+export const ARTICLE_TTL = 60 * 60_000;
