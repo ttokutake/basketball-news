@@ -8,6 +8,7 @@ export type Headline = {
   publishedAt: string;
   url: string;
   thumbnailUrl?: string;
+  language?: "en";
 };
 
 export type News = {

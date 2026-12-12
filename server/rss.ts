@@ -10,6 +10,7 @@ export type Source = {
   articlePathPrefix: string;
   imageOrigins?: readonly string[];
   category?: string;
+  language?: "en";
   rssWithHtmlContentType?: boolean;
 };
 
@@ -150,6 +151,7 @@ export function parseFeed(
     const item: Headline = {
       id: `${source.id}:${url.href}`,
       league: source.league,
+      language: source.language,
       title: title.replace(/\s+/g, " ").trim(),
       publisher: credits.source?.trim() || source.publisher,
       publishedAt: new Date(time).toISOString(),

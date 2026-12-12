@@ -4,6 +4,7 @@ import type { Source } from "./rss";
 export const sources: readonly Source[] = [
   {
     id: "guardian-nba",
+    language: "en",
     league: "NBA",
     publisher: "The Guardian",
     feedUrl: "https://www.theguardian.com/sport/nba/rss",
@@ -40,6 +41,7 @@ export const sources: readonly Source[] = [
   },
   {
     id: "yahoo-sports-nba",
+    language: "en",
     league: "NBA",
     publisher: "Yahoo Sports",
     feedUrl: "https://sports.yahoo.com/nba/rss/",
@@ -49,6 +51,7 @@ export const sources: readonly Source[] = [
   },
   {
     id: "cbs-sports-nba",
+    language: "en",
     league: "NBA",
     publisher: "CBS Sports",
     feedUrl: "https://www.cbssports.com/rss/headlines/nba/",
@@ -58,6 +61,7 @@ export const sources: readonly Source[] = [
   },
   {
     id: "realgm-nba",
+    language: "en",
     league: "NBA",
     publisher: "RealGM",
     feedUrl: "https://basketball.realgm.com/rss/wiretap/0/0.xml",
@@ -70,6 +74,7 @@ export const sources: readonly Source[] = [
   },
   {
     id: "hoops-rumors",
+    language: "en",
     league: "NBA",
     publisher: "Hoops Rumors",
     feedUrl: "https://www.hoopsrumors.com/feed",
