@@ -68,3 +68,34 @@ test("serves hosted RSS headlines and their article content", async () => {
     upstream.mockRestore();
   }
 });
+
+test("does not follow feed redirects in the Worker", async () => {
+  const upstream = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => {
+      return new Response("Redirect", {
+        status: 302,
+        headers: {
+          location: "https://elsewhere.example/feed",
+          "content-type": "application/rss+xml",
+        },
+      });
+    });
+  try {
+    const reply = await worker.fetch(
+      new Request("https://app.example/api/news"),
+      {},
+    );
+    expect(reply.status).toBe(502);
+    expect(upstream).toHaveBeenCalled();
+    for (const [, init] of upstream.mock.calls)
+      expect(init?.redirect).toBe("manual");
+    expect(
+      upstream.mock.calls.some(([url]) =>
+        String(url).includes("elsewhere.example"),
+      ),
+    ).toBe(false);
+  } finally {
+    upstream.mockRestore();
+  }
+});
