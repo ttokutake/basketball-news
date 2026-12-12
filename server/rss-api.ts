@@ -6,13 +6,14 @@ const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 
 async function upstream(url: string, accept: RegExp) {
   const response = await fetch(url, {
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(8_000),
   });
   if (
     !response.ok ||
     !accept.test(response.headers.get("content-type") ?? "")
   ) {
+    await response.body?.cancel();
     throw new Error("Invalid upstream response");
   }
   return response;
