@@ -4,24 +4,27 @@ import { sources } from "./sources.ts";
 
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 
+class UpstreamError extends Error {}
+
 async function upstream(url: string, accept: RegExp) {
   const response = await fetch(url, {
     redirect: "manual",
     signal: AbortSignal.timeout(8_000),
   });
-  if (
-    !response.ok ||
-    !accept.test(response.headers.get("content-type") ?? "")
-  ) {
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!response.ok || !accept.test(contentType)) {
     await response.body?.cancel();
-    throw new Error("Invalid upstream response");
+    const format = /html/i.test(contentType) ? "html" : "other";
+    throw new UpstreamError(
+      `HTTP ${response.status} (unexpected upstream response, format: ${format})`,
+    );
   }
   return response;
 }
 
 async function boundedText(response: Response) {
   const reader = response.body?.getReader();
-  if (!reader) throw new Error("Missing upstream body");
+  if (!reader) throw new UpstreamError("Missing upstream body");
   const decoder = new TextDecoder();
   let length = 0;
   let text = "";
@@ -30,7 +33,8 @@ async function boundedText(response: Response) {
       const { done, value } = await reader.read();
       if (done) return text + decoder.decode();
       length += value.byteLength;
-      if (length > 2 * 1024 * 1024) throw new Error("Upstream body too large");
+      if (length > 2 * 1024 * 1024)
+        throw new UpstreamError("Upstream body too large");
       text += decoder.decode(value, { stream: true });
     }
   } finally {
@@ -69,14 +73,27 @@ async function fetchFeed(source: Source) {
     source.rssWithHtmlContentType ? /(?:xml|rss|text\/html)/i : /(?:xml|rss)/i,
   );
   const xml = await boundedText(response);
-  if (!isRssDocument(xml)) throw new Error("Expected an RSS document");
+  if (!isRssDocument(xml)) throw new UpstreamError("Expected an RSS document");
   return xml;
 }
 
 async function news(configured: readonly Source[], after?: string) {
   const results = await Promise.allSettled(
     configured.map(async (source) => {
-      return parseFeed(await fetchFeed(source), source);
+      try {
+        return parseFeed(await fetchFeed(source), source);
+      } catch (error) {
+        console.warn("RSS feed unavailable", {
+          source: source.id,
+          reason:
+            error instanceof UpstreamError
+              ? error.message
+              : error instanceof Error
+                ? error.name
+                : "Unknown error",
+        });
+        throw error;
+      }
     }),
   );
   const unavailable = configured
