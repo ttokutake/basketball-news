@@ -8,6 +8,10 @@ class UpstreamError extends Error {}
 
 async function upstream(url: string, accept: RegExp) {
   const response = await fetch(url, {
+    headers: {
+      Accept:
+        "application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1",
+    },
     redirect: "manual",
     signal: AbortSignal.timeout(8_000),
   });
