@@ -6,8 +6,47 @@ const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 
 class UpstreamError extends Error {}
 
-async function upstream(url: string, accept: RegExp) {
-  const response = await fetch(url, {
+async function guardianErrorDetails(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let sample = "";
+  let remaining = 4096;
+  try {
+    while (remaining > 0) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value.subarray(0, remaining);
+      sample += decoder.decode(chunk, { stream: true });
+      remaining -= chunk.byteLength;
+    }
+    sample += decoder.decode();
+  } catch {
+    return " (unable to read HTML error page)";
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+
+  const heading = /<(?:title|h1)\b[^>]*>([^<]{1,120})<\/(?:title|h1)\s*>/i
+    .exec(sample)?.[1]
+    ?.trim()
+    .replace(/\s+/g, " ");
+  const indicators = sample.match(
+    /client challenge|access denied|not acceptable|request blocked|captcha|fastly/gi,
+  );
+  const details = [
+    heading,
+    ...new Set(indicators?.map((term) => term.toLowerCase())),
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return details
+    ? ` (HTML error page: ${details})`
+    : " (no error title or known indicator in HTML prefix)";
+}
+
+async function upstream(source: Source, accept: RegExp) {
+  const response = await fetch(source.feedUrl, {
     headers: {
       Accept:
         "application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1",
@@ -17,10 +56,19 @@ async function upstream(url: string, accept: RegExp) {
   });
   const contentType = response.headers.get("content-type") ?? "";
   if (!response.ok || !accept.test(contentType)) {
-    await response.body?.cancel();
     const format = /html/i.test(contentType) ? "html" : "other";
+    let detail = "";
+    if (
+      source.id === "guardian-nba" &&
+      response.status === 406 &&
+      format === "html"
+    ) {
+      detail = await guardianErrorDetails(response);
+    } else {
+      await response.body?.cancel();
+    }
     throw new UpstreamError(
-      `HTTP ${response.status} (unexpected upstream response, format: ${format})`,
+      `HTTP ${response.status} (unexpected upstream response, format: ${format})${detail}`,
     );
   }
   return response;
@@ -73,7 +121,7 @@ function isRssDocument(xml: string) {
 
 async function fetchFeed(source: Source) {
   const response = await upstream(
-    source.feedUrl,
+    source,
     source.rssWithHtmlContentType ? /(?:xml|rss|text\/html)/i : /(?:xml|rss)/i,
   );
   const xml = await boundedText(response);
