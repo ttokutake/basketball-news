@@ -21,6 +21,9 @@ test("reads only the requested RSS item and prefers its encoded content", async 
   expect(response.headers.get("cache-control")).toBe("private, no-store");
   expect(fetch).toHaveBeenCalledExactlyOnceWith(
     "https://basketballking.jp/feed",
-    expect.anything(),
+    expect.objectContaining({
+      headers: { Accept: expect.stringContaining("application/rss+xml") },
+      redirect: "manual",
+    }),
   );
 });
