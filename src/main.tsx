@@ -9,6 +9,11 @@ import {
   type News,
 } from "./news";
 import { decodeArticle } from "./rss-content";
+import {
+  TranslatedText,
+  TranslationProvider,
+  useTranslationAvailable,
+} from "./translation";
 import "./style.css";
 
 function useResource<T>(
@@ -164,7 +169,24 @@ function HeadlineThumbnail({ url }: { url?: string }) {
   );
 }
 
+function TranslationToggle({
+  showOriginal,
+  onToggle,
+}: {
+  showOriginal: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button type="button" onClick={onToggle}>
+      {showOriginal ? "日本語で表示" : "原文を表示"}
+    </button>
+  );
+}
+
 function ArticleView({ item }: { item: Headline }) {
+  const [showOriginal, setShowOriginal] = useState(false);
+  const canTranslate = useTranslationAvailable() && item.language === "en";
+  const translate = canTranslate && !showOriginal;
   const article = useResource<Article>(
     `/api/articles/${encodeURIComponent(item.id)}`,
     ARTICLE_TTL,
@@ -180,7 +202,15 @@ function ArticleView({ item }: { item: Headline }) {
         : defaultArticleImage);
   return (
     <article>
-      <h2>{item.title}</h2>
+      <h2>
+        <TranslatedText text={item.title} enabled={translate} />
+      </h2>
+      {canTranslate && (
+        <TranslationToggle
+          showOriginal={showOriginal}
+          onToggle={() => setShowOriginal((original) => !original)}
+        />
+      )}
       <Metadata item={item} />
       <RequestStatus {...article} />
       {article.value?.author && (
@@ -199,7 +229,7 @@ function ArticleView({ item }: { item: Headline }) {
               .length
           }
         >
-          {paragraph}
+          <TranslatedText text={paragraph} enabled={translate} />
         </p>
       ))}
       <footer>
@@ -214,9 +244,11 @@ const isComplete = (news: News) => news.unavailable.length === 0;
 function NextNewsPage({
   after,
   open,
+  translate,
 }: {
   after: string;
   open: (item: Headline) => void;
+  translate: boolean;
 }) {
   const marker = useRef<HTMLDivElement>(null);
   const [load, setLoad] = useState(false);
@@ -236,7 +268,7 @@ function NextNewsPage({
     return () => observer.disconnect();
   }, []);
   return load ? (
-    <NewsView after={after} open={open} />
+    <NewsView after={after} open={open} translate={translate} />
   ) : (
     <div ref={marker} className="news-page-marker" aria-hidden="true" />
   );
@@ -245,9 +277,11 @@ function NextNewsPage({
 function NewsView({
   after,
   open,
+  translate,
 }: {
   after?: string;
   open: (item: Headline) => void;
+  translate: boolean;
 }) {
   const url = after
     ? `/api/news?after=${encodeURIComponent(after)}`
@@ -277,18 +311,32 @@ function NewsView({
                 url={item.thumbnailUrl}
               />
 
-              <span>{item.title}</span>
+              <span>
+                <TranslatedText
+                  text={item.title}
+                  enabled={translate && item.language === "en"}
+                />
+              </span>
             </button>
             <Metadata item={item} />
           </li>
         ))}
       </ul>
-      {next && <NextNewsPage key={next} after={next} open={open} />}
+      {next && (
+        <NextNewsPage
+          key={next}
+          after={next}
+          open={open}
+          translate={translate}
+        />
+      )}
     </>
   );
 }
 
 function App() {
+  const canTranslate = useTranslationAvailable();
+  const [showOriginal, setShowOriginal] = useState(false);
   const [article, setArticle] = useState<Headline | undefined>(
     () => history.state?.basketballArticle,
   );
@@ -307,13 +355,29 @@ function App() {
   return (
     <main>
       {article ? (
-        <ArticleView item={article} />
+        <ArticleView key={article.id} item={article} />
       ) : (
-        <NewsView open={openArticle} />
+        <>
+          {canTranslate && (
+            <TranslationToggle
+              showOriginal={showOriginal}
+              onToggle={() => setShowOriginal((original) => !original)}
+            />
+          )}
+          <NewsView
+            open={openArticle}
+            translate={canTranslate && !showOriginal}
+          />
+        </>
       )}
     </main>
   );
 }
 
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<App />);
+if (root)
+  createRoot(root).render(
+    <TranslationProvider>
+      <App />
+    </TranslationProvider>,
+  );

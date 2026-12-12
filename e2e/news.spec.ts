@@ -49,7 +49,7 @@ test("opens and refreshes an in-app article at mobile width", async ({
   expect(articleRequests).toBe(1);
 
   await page.evaluate((ttl) => {
-    const key = "basketball-news:v6:/api/articles/demo-nba";
+    const key = "basketball-news:v7:/api/articles/demo-nba";
     const value = JSON.parse(sessionStorage.getItem(key) ?? "{}");
     sessionStorage.setItem(
       key,
@@ -74,7 +74,7 @@ test("keeps a cached article visible when refresh fails", async ({ page }) => {
   await page.goBack();
 
   await page.evaluate(() => {
-    const key = "basketball-news:v6:/api/articles/demo-nba";
+    const key = "basketball-news:v7:/api/articles/demo-nba";
     const cached = JSON.parse(sessionStorage.getItem(key) ?? "{}");
     sessionStorage.setItem(key, JSON.stringify({ ...cached, savedAt: 0 }));
   });
@@ -191,4 +191,91 @@ test("downloads only visible thumbnails and always shows an article image", asyn
       fallback.evaluate((image) => (image as HTMLImageElement).naturalWidth),
     )
     .toBeGreaterThan(0);
+});
+
+test("translates English RSS on demand and preserves the source text", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(globalThis, "Translator", {
+      configurable: true,
+      value: {
+        availability: async () => "downloadable",
+        create: async () => {
+          if (!navigator.userActivation.isActive)
+            throw new Error("Activation required");
+          return {
+            translate: async (text: string) => {
+              if (text === "The next game is on Tuesday.") {
+                throw new Error("Translation unavailable");
+              }
+              return text === "The home team wins"
+                ? "ホームチームが勝利"
+                : "第4クォーターで逆転した。";
+            },
+          };
+        },
+      },
+    });
+  });
+  const item = {
+    id: "demo-nba",
+    title: "The home team wins",
+    publisher: "Example",
+    publishedAt: "2026-12-09T02:00:00Z",
+    url: "https://example.com/nba",
+  };
+  await page.route("**/api/news", (route) =>
+    route.fulfill({
+      json: {
+        unavailable: [],
+        items: [
+          { ...item, league: "NBA", language: "en" },
+          {
+            ...item,
+            id: "demo-b",
+            league: "Bリーグ",
+            title: "国内リーグの試合結果",
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/articles/demo-nba", (route) =>
+    route.fulfill({
+      json: {
+        paragraphs: [
+          "They took the lead in the fourth quarter.",
+          "The next game is on Tuesday.",
+        ],
+      },
+    }),
+  );
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: item.title })).toBeVisible();
+  await page.getByRole("button", { name: "日本語翻訳を有効にする" }).click();
+  await expect(
+    page.getByRole("button", { name: "国内リーグの試合結果" }),
+  ).toBeVisible();
+  const translatedHeadline = page.getByRole("button", {
+    name: "ホームチームが勝利",
+  });
+  await expect(translatedHeadline).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "翻訳をリセット" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "原文を表示" }).click();
+  await expect(page.getByRole("button", { name: item.title })).toBeVisible();
+  await page.getByRole("button", { name: "日本語で表示" }).click();
+  await translatedHeadline.click();
+  await expect(
+    page.getByRole("heading", { name: "ホームチームが勝利" }),
+  ).toBeVisible();
+  await expect(page.getByText("第4クォーターで逆転した。")).toBeVisible();
+  await expect(page.getByText("The next game is on Tuesday.")).toBeVisible();
+  await page.getByRole("button", { name: "原文を表示" }).click();
+  await expect(page.getByRole("heading", { name: item.title })).toBeVisible();
+  await expect(
+    page.getByText("They took the lead in the fourth quarter."),
+  ).toBeVisible();
 });

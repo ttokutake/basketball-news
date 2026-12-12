@@ -6,6 +6,9 @@
   "preview_urls": false,
   "main": "./server/worker.ts",
   "vars": { "DEMO_MODE": "false" },
+  "previews": {
+    "vars": { "DEMO_MODE": "true" }
+  },
   "assets": {
     "directory": "./dist/",
     "run_worker_first": ["/api/*"]

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { loadCached } from "./cache";
 
-const key = "basketball-news:v6:article";
+const key = "basketball-news:v7:article";
 const storage = new Map<string, string>();
 const setItem = vi.fn((name: string, value: string) =>
   storage.set(name, value),

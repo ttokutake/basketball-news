@@ -1,6 +1,6 @@
 type Entry<T> = { savedAt: number; value: T };
 type Listener<T> = (value: T, state: "cached" | "updated" | "stale") => void;
-const prefix = "basketball-news:v6:";
+const prefix = "basketball-news:v7:";
 const pending = new Map<string, Promise<unknown>>();
 
 function read<T>(key: string): Entry<T> | undefined {
