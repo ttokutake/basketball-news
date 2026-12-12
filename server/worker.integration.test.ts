@@ -34,7 +34,8 @@ test("rejects article IDs from an unknown source", async () => {
 test("serves hosted RSS headlines and their article content", async () => {
   const feedUrl = "https://www.theguardian.com/sport/nba/rss";
   const articleUrl = "https://www.theguardian.com/sport/test-article";
-  const xml = `<rss><channel><item><title>Live RSS fixture</title><link>${articleUrl}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<p>RSS article</p>]]></description></item></channel></rss>`;
+  const xml = `<?xml version="1.0"?>
+<!-- feed --><!-- metadata --><rss><channel><item><title>Live RSS fixture</title><link>${articleUrl}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<p>RSS article</p>]]></description></item></channel></rss>`;
   const upstream = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (url) =>
