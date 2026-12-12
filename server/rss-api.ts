@@ -37,16 +37,38 @@ async function boundedText(response: Response) {
   }
 }
 
+function isRssDocument(xml: string) {
+  const whitespace = /\s*/y;
+  const root = /<rss[\s>]/iy;
+  let cursor = 0;
+  while (cursor < xml.length) {
+    whitespace.lastIndex = cursor;
+    whitespace.exec(xml);
+    cursor = whitespace.lastIndex;
+
+    if (xml.startsWith("<!--", cursor)) {
+      const end = xml.indexOf("-->", cursor + 4);
+      if (end < 0) return false;
+      cursor = end + 3;
+    } else if (xml.startsWith("<?xml", cursor)) {
+      const end = xml.indexOf("?>", cursor + 5);
+      if (end < 0) return false;
+      cursor = end + 2;
+    } else {
+      root.lastIndex = cursor;
+      return root.test(xml);
+    }
+  }
+  return false;
+}
+
 async function fetchFeed(source: Source) {
   const response = await upstream(
     source.feedUrl,
     source.rssWithHtmlContentType ? /(?:xml|rss|text\/html)/i : /(?:xml|rss)/i,
   );
   const xml = await boundedText(response);
-  if (
-    !/^\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<rss[\s>]/i.test(xml)
-  )
-    throw new Error("Expected an RSS document");
+  if (!isRssDocument(xml)) throw new Error("Expected an RSS document");
   return xml;
 }
 
