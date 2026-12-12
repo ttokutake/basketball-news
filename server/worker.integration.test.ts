@@ -19,13 +19,50 @@ test("serves demo API without reaching upstream and rejects unsupported methods"
   }
 });
 
-test("rejects article URLs when no source is configured", async () => {
+test("rejects article IDs from an unknown source", async () => {
   const encodedId = encodeURIComponent("demo:https://example.com/articles/1");
   const request = new Request(`https://app.example/api/articles/${encodedId}`);
   const upstream = vi.spyOn(globalThis, "fetch");
   try {
-    expect((await worker.fetch(request, {})).status).toBe(404);
+    expect((await worker.fetch(request, {})).status).toBe(403);
     expect(upstream).not.toHaveBeenCalled();
+  } finally {
+    upstream.mockRestore();
+  }
+});
+
+test("serves hosted RSS headlines and their article content", async () => {
+  const feedUrl = "https://www.theguardian.com/sport/nba/rss";
+  const articleUrl = "https://www.theguardian.com/sport/test-article";
+  const xml = `<rss><channel><item><title>Live RSS fixture</title><link>${articleUrl}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<p>RSS article</p>]]></description></item></channel></rss>`;
+  const upstream = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (url) =>
+      String(url) === feedUrl
+        ? new Response(xml, {
+            headers: { "content-type": "application/rss+xml" },
+          })
+        : new Response(null, { status: 503 }),
+    );
+  try {
+    const env = { DEMO_MODE: "false" };
+    const list = await worker.fetch(
+      new Request("https://app.example/api/news"),
+      env,
+    );
+    expect(list.status).toBe(200);
+    expect(list.headers.get("cache-control")).toBe("private, no-store");
+    const { items } = await list.json();
+    expect(items).toHaveLength(1);
+    expect(items[0].url).toBe(articleUrl);
+    const article = await worker.fetch(
+      new Request(
+        `https://app.example/api/articles/${encodeURIComponent(items[0].id)}`,
+      ),
+      env,
+    );
+    expect(await article.json()).toEqual({ rssContent: "<p>RSS article</p>" });
+    expect(upstream.mock.calls.some(([url]) => url === articleUrl)).toBe(false);
   } finally {
     upstream.mockRestore();
   }

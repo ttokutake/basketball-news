@@ -2,7 +2,7 @@ import react from "@vitejs/plugin-react";
 import type { Connect, Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import { demo } from "./server/demo.ts";
-import { localRss } from "./server/local-rss.ts";
+import { rssApi } from "./server/rss-api.ts";
 
 const serveApi =
   (useLiveFeeds: boolean): Connect.NextHandleFunction =>
@@ -24,7 +24,7 @@ const serveApi =
       return;
     }
     const reply = useLiveFeeds
-      ? localRss(url.pathname, url.searchParams.get("after") ?? undefined)
+      ? rssApi(url.pathname, url.searchParams.get("after") ?? undefined)
       : Promise.resolve(demo(new Request(url)));
     void reply
       .then(async (result) => {
@@ -52,7 +52,6 @@ export default defineConfig({
   plugins: [react(), demoApi],
   test: {
     coverage: {
-      // Cloudflare's HTMLRewriter path requires a preview with enabled sources.
       include: ["src/cache.ts", "server/rss.ts", "server/demo.ts"],
       reporter: ["text", "html"],
       thresholds: { statements: 80, branches: 80, functions: 80, lines: 80 },

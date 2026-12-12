@@ -1,4 +1,81 @@
 import type { Source } from "./rss";
 
-// Add only sources with permission for headline storage and in-app article display.
-export const sources: readonly Source[] = [];
+// Personal RSS reader feeds for loopback and the Access-protected Worker.
+export const sources: readonly Source[] = [
+  {
+    id: "guardian-nba",
+    league: "NBA",
+    publisher: "The Guardian",
+    feedUrl: "https://www.theguardian.com/sport/nba/rss",
+    articleOrigin: "https://www.theguardian.com",
+    articlePathPrefix: "/sport/",
+    imageOrigins: ["https://i.guim.co.uk"],
+  },
+  {
+    id: "basketballking-b-league",
+    league: "Bリーグ",
+    publisher: "バスケットボールキング",
+    feedUrl: "https://basketballking.jp/feed",
+    articleOrigin: "https://basketballking.jp",
+    articlePathPrefix: "/news/",
+    category: "Bリーグ",
+  },
+  {
+    id: "basketballking-nba",
+    league: "NBA",
+    publisher: "バスケットボールキング",
+    feedUrl: "https://basketballking.jp/news/world/nba/feed",
+    articleOrigin: "https://basketballking.jp",
+    articlePathPrefix: "/news/",
+    imageOrigins: ["https://basketballking.jp"],
+  },
+  {
+    id: "basket-count",
+    league: "Bリーグ",
+    publisher: "バスケット・カウント",
+    feedUrl: "https://basket-count.com/category/b-league/feed",
+    articleOrigin: "https://basket-count.com",
+    articlePathPrefix: "/article/detail/",
+    imageOrigins: ["https://basket-count.com"],
+  },
+  {
+    id: "yahoo-sports-nba",
+    league: "NBA",
+    publisher: "Yahoo Sports",
+    feedUrl: "https://sports.yahoo.com/nba/rss/",
+    articleOrigin: "https://sports.yahoo.com",
+    articlePathPrefix: "/nba/",
+    imageOrigins: ["https://media.zenfs.com"],
+  },
+  {
+    id: "cbs-sports-nba",
+    league: "NBA",
+    publisher: "CBS Sports",
+    feedUrl: "https://www.cbssports.com/rss/headlines/nba/",
+    articleOrigin: "https://www.cbssports.com",
+    articlePathPrefix: "/nba/news/",
+    imageOrigins: ["https://sportshub.cbsistatic.com"],
+  },
+  {
+    id: "realgm-nba",
+    league: "NBA",
+    publisher: "RealGM",
+    feedUrl: "https://basketball.realgm.com/rss/wiretap/0/0.xml",
+    articleOrigin: "https://basketball.realgm.com",
+    articlePathPrefix: "/wiretap/",
+    imageOrigins: [
+      "https://basketball.realgm.com",
+      "https://images.football.realgm.com",
+    ],
+  },
+  {
+    id: "hoops-rumors",
+    league: "NBA",
+    publisher: "Hoops Rumors",
+    feedUrl: "https://www.hoopsrumors.com/feed",
+    articleOrigin: "https://www.hoopsrumors.com",
+    articlePathPrefix: "/20",
+    rssWithHtmlContentType: true,
+    imageOrigins: ["https://www.hoopsrumors.com"],
+  },
+];

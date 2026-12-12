@@ -8,7 +8,6 @@ export type Source = {
   feedUrl: string;
   articleOrigin: string;
   articlePathPrefix: string;
-  paragraphSelector: string;
   imageOrigins?: readonly string[];
   category?: string;
   rssWithHtmlContentType?: boolean;
