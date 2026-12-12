@@ -9,7 +9,6 @@ const source: Source = {
   feedUrl: "https://example.com/feed",
   articleOrigin: "https://example.com",
   articlePathPrefix: "/articles/",
-  paragraphSelector: "article p",
 };
 
 test("normalizes RSS and filters invalid URLs and Kyodo credits", () => {

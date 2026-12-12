@@ -49,7 +49,7 @@ test("opens and refreshes an in-app article at mobile width", async ({
   expect(articleRequests).toBe(1);
 
   await page.evaluate((ttl) => {
-    const key = "basketball-news:v5:/api/articles/demo-nba";
+    const key = "basketball-news:v6:/api/articles/demo-nba";
     const value = JSON.parse(sessionStorage.getItem(key) ?? "{}");
     sessionStorage.setItem(
       key,
@@ -74,7 +74,7 @@ test("keeps a cached article visible when refresh fails", async ({ page }) => {
   await page.goBack();
 
   await page.evaluate(() => {
-    const key = "basketball-news:v5:/api/articles/demo-nba";
+    const key = "basketball-news:v6:/api/articles/demo-nba";
     const cached = JSON.parse(sessionStorage.getItem(key) ?? "{}");
     sessionStorage.setItem(key, JSON.stringify({ ...cached, savedAt: 0 }));
   });

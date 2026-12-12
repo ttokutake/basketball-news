@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { localRss } from "./local-rss";
+import { rssApi } from "./rss-api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -13,7 +13,7 @@ test("reads only the requested RSS item and prefers its encoded content", async 
       }),
   );
   vi.stubGlobal("fetch", fetch);
-  const response = await localRss(
+  const response = await rssApi(
     `/api/articles/${encodeURIComponent("basketballking-b-league:https://basketballking.jp/news/1")}`,
   );
   expect(response.status).toBe(200);
