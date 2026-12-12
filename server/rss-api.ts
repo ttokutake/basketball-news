@@ -8,10 +8,10 @@ class UpstreamError extends Error {}
 
 async function guardianErrorDetails(response: Response) {
   const reader = response.body?.getReader();
-  if (!reader) return "";
+  if (!reader) return " (HTML response has no body)";
   const decoder = new TextDecoder();
   let sample = "";
-  let remaining = 4096;
+  let remaining = 16_384;
   try {
     while (remaining > 0) {
       const { done, value } = await reader.read();
@@ -27,22 +27,17 @@ async function guardianErrorDetails(response: Response) {
     await reader.cancel().catch(() => {});
   }
 
-  const heading = /<(?:title|h1)\b[^>]*>([^<]{1,120})<\/(?:title|h1)\s*>/i
-    .exec(sample)?.[1]
-    ?.trim()
-    .replace(/\s+/g, " ");
-  const indicators = sample.match(
-    /client challenge|access denied|not acceptable|request blocked|captcha|fastly/gi,
-  );
-  const details = [
-    heading,
-    ...new Set(indicators?.map((term) => term.toLowerCase())),
-  ]
-    .filter(Boolean)
-    .join(", ");
-  return details
-    ? ` (HTML error page: ${details})`
-    : " (no error title or known indicator in HTML prefix)";
+  const excerpt = sample
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, " ")
+    .replace(/<[^>]*(?:>|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+  const bytesRead = 16_384 - remaining;
+  return excerpt
+    ? ` (HTML text: ${JSON.stringify(excerpt)})`
+    : ` (no text in HTML prefix; ${bytesRead} bytes read)`;
 }
 
 async function upstream(source: Source, accept: RegExp) {
