@@ -53,7 +53,7 @@ test("serves hosted RSS headlines and their article content", async () => {
       new Request("https://app.example/api/news"),
       env,
     );
-    expect(upstream).toHaveBeenCalledTimes(7);
+    expect(upstream).toHaveBeenCalledTimes(6);
     expect(upstream.mock.calls.map(([url]) => String(url))).not.toContain(
       "https://www.theguardian.com/sport/nba/rss",
     );

@@ -27,3 +27,33 @@ test("reads only the requested RSS item and prefers its encoded content", async 
     }),
   );
 });
+
+test("reads SWEETDAYS article text from the Japanese feed and rejects retired IDs before fetching", async () => {
+  const url = "https://nba-sweetdays.com/2026/12/13/post-204144/";
+  const xml = `<rss><channel><item><title>NBAニュース</title><link>${url}</link><pubDate>Sun, 13 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<p>試合結果</p>]]></description></item></channel></rss>`;
+  const fetch = vi.fn(
+    async () =>
+      new Response(xml, { headers: { "content-type": "application/rss+xml" } }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  for (const id of [
+    "yahoo-sports-nba",
+    "realgm-nba",
+    "hoops-rumors",
+    "guardian-nba",
+  ]) {
+    expect(
+      (await rssApi("/api/articles/" + encodeURIComponent(id + ":" + url)))
+        .status,
+    ).toBe(403);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  const article = await rssApi(
+    "/api/articles/" + encodeURIComponent("nba-sweetdays:" + url),
+  );
+  expect(await article.json()).toEqual({ rssContent: "<p>試合結果</p>" });
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    "https://nba-sweetdays.com/feed/",
+    expect.anything(),
+  );
+});

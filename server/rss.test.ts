@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { demo } from "./demo";
 import { allowsArticle, parseFeed, type Source } from "./rss";
+import { sources } from "./sources";
 
 const source: Source = {
   id: "test",
@@ -97,4 +98,45 @@ test("uses an allowed embedded RSS photo when no media thumbnail is supplied", (
   expect(parseFeed(rss, config)[0].thumbnailUrl).toBe(
     "https://example.com/photo.jpg?size=large&crop=1",
   );
+});
+
+test("accepts only the four domestic King categories", () => {
+  const king = sources.find((entry) => entry.id === "basketballking-b-league");
+  if (!king) throw new Error("missing King feed");
+  for (const tag of [
+    "Bリーグ",
+    "B.PREMIER",
+    "B.ONE",
+    "B.NEXT",
+    "大学",
+    "Gリーグ",
+  ]) {
+    const xml = `<rss><channel><item><title>Game</title><link>https://basketballking.jp/news/1</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><category>国内</category><category>${tag}</category></item></channel></rss>`;
+    expect(parseFeed(xml, king)).toHaveLength(tag.startsWith("B") ? 1 : 0);
+  }
+});
+
+test("registers six feeds with only CBS in English and restricts SWEETDAYS links", () => {
+  expect(sources.map((s) => s.id).sort()).toEqual([
+    "basket-count",
+    "basket-count-nba",
+    "basketballking-b-league",
+    "basketballking-nba",
+    "cbs-sports-nba",
+    "nba-sweetdays",
+  ]);
+  expect(sources.filter((s) => s.language === "en").map((s) => s.id)).toEqual([
+    "cbs-sports-nba",
+  ]);
+  const sweet = sources.find((s) => s.id === "nba-sweetdays");
+  if (!sweet) throw new Error("missing SWEETDAYS feed");
+  expect(
+    allowsArticle(
+      sweet,
+      new URL("https://nba-sweetdays.com/2026/12/13/post-204144/"),
+    ),
+  ).toBe(true);
+  expect(
+    allowsArticle(sweet, new URL("https://nba-sweetdays.com/2026/12/")),
+  ).toBe(false);
 });

@@ -9,7 +9,8 @@ export type Source = {
   articleOrigin: string;
   articlePathPrefix: string;
   imageOrigins?: readonly string[];
-  category?: string;
+  categories?: readonly string[];
+  articlePathPattern?: RegExp;
   language?: "en";
   rssWithHtmlContentType?: boolean;
 };
@@ -20,7 +21,8 @@ export function allowsArticle(source: Source, url: URL) {
     !url.username &&
     !url.password &&
     url.origin === source.articleOrigin &&
-    url.pathname.startsWith(source.articlePathPrefix)
+    url.pathname.startsWith(source.articlePathPrefix) &&
+    (!source.articlePathPattern || source.articlePathPattern.test(url.pathname))
   );
 }
 
@@ -129,7 +131,8 @@ export function parseFeed(
       .filter(Boolean)
       .join(" ");
     if (
-      (source.category && !categories.has(source.category)) ||
+      (source.categories &&
+        !source.categories.some((tag) => categories.has(tag))) ||
       !title?.trim() ||
       !Number.isFinite(time) ||
       /共同通信|Kyodo News/i.test(credit)
