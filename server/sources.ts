@@ -3,16 +3,6 @@ import type { Source } from "./rss";
 // Personal RSS reader feeds for loopback and the Access-protected Worker.
 export const sources: readonly Source[] = [
   {
-    id: "guardian-nba",
-    language: "en",
-    league: "NBA",
-    publisher: "The Guardian",
-    feedUrl: "https://www.theguardian.com/sport/nba/rss",
-    articleOrigin: "https://www.theguardian.com",
-    articlePathPrefix: "/sport/",
-    imageOrigins: ["https://i.guim.co.uk"],
-  },
-  {
     id: "basketballking-b-league",
     league: "Bリーグ",
     publisher: "バスケットボールキング",
