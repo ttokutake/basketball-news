@@ -57,3 +57,48 @@ test("reads SWEETDAYS article text from the Japanese feed and rejects retired ID
     expect.anything(),
   );
 });
+
+test.each([
+  ["", undefined, "empty", "absent"],
+  ["  ", "identity", "blank", "identity"],
+  [" <!DOCTYPE html><html>private", "GZip", "html-like", "gzip"],
+  ["<feed/>", "br", "other-markup", "br"],
+  ["private", "private-header", "other", "other"],
+  [new Uint8Array([31, 139]), "gzip", "gzip-prefix", "gzip"],
+] as const)(
+  "classifies SWEETDAYS failure %#",
+  async (input, header, kind, encoding) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      vi.stubGlobal("fetch", async (url: string) => {
+        const headers = new Headers({ "content-type": "application/rss+xml" });
+        if (url !== "https://nba-sweetdays.com/feed/")
+          return new Response("<feed/>", { headers });
+        if (header) headers.set("content-encoding", header);
+        const body =
+          typeof input === "string"
+            ? input
+            : new ReadableStream({
+                start(controller) {
+                  for (const byte of input)
+                    controller.enqueue(Uint8Array.of(byte));
+                  controller.close();
+                },
+              });
+        return new Response(body, { headers });
+      });
+      await rssApi("/api/news");
+      expect(warn).toHaveBeenCalledTimes(6);
+      expect(warn).toHaveBeenCalledWith("RSS feed unavailable", {
+        source: "nba-sweetdays",
+        reason: `Expected an RSS document (body=${kind}, encoding=${encoding})`,
+      });
+      expect(warn).toHaveBeenCalledWith("RSS feed unavailable", {
+        source: "basket-count",
+        reason: "Expected an RSS document",
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  },
+);
