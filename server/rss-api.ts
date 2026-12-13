@@ -6,31 +6,6 @@ const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 
 class UpstreamError extends Error {}
 
-async function bodyState(response: Response) {
-  const reader = response.body?.getReader();
-  if (!reader) return "absent";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return "empty";
-      if (value.byteLength > 0) return "nonempty";
-    }
-  } catch {
-    return "read-error";
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-}
-
-async function guardianErrorDetails(response: Response) {
-  const length = response.headers.get("content-length") ?? "";
-  let declared = "unknown";
-  if (/^0+$/.test(length)) declared = "zero";
-  else if (/^[0-9]+$/.test(length)) declared = "positive";
-  const challenge = response.headers.get("cf-mitigated") === "challenge";
-  return ` (body=${await bodyState(response)}, declared=${declared}, challengeMarker=${challenge})`;
-}
-
 async function upstream(source: Source, accept: RegExp) {
   const response = await fetch(source.feedUrl, {
     headers: {
@@ -43,14 +18,9 @@ async function upstream(source: Source, accept: RegExp) {
   const contentType = response.headers.get("content-type") ?? "";
   if (!response.ok || !accept.test(contentType)) {
     const format = /html/i.test(contentType) ? "html" : "other";
-    let detail = "";
-    if (source.id === "guardian-nba" && response.status === 406) {
-      detail = await guardianErrorDetails(response);
-    } else {
-      await response.body?.cancel();
-    }
+    await response.body?.cancel();
     throw new UpstreamError(
-      `HTTP ${response.status} (unexpected upstream response, format: ${format})${detail}`,
+      `HTTP ${response.status} (unexpected upstream response, format: ${format})`,
     );
   }
   return response;

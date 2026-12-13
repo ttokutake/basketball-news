@@ -20,7 +20,9 @@ test("serves demo API without reaching upstream and rejects unsupported methods"
 });
 
 test("rejects article IDs from an unknown source", async () => {
-  const encodedId = encodeURIComponent("demo:https://example.com/articles/1");
+  const encodedId = encodeURIComponent(
+    "guardian-nba:https://www.theguardian.com/sport/old-article",
+  );
   const request = new Request(`https://app.example/api/articles/${encodedId}`);
   const upstream = vi.spyOn(globalThis, "fetch");
   try {
@@ -32,8 +34,8 @@ test("rejects article IDs from an unknown source", async () => {
 });
 
 test("serves hosted RSS headlines and their article content", async () => {
-  const feedUrl = "https://www.theguardian.com/sport/nba/rss";
-  const articleUrl = "https://www.theguardian.com/sport/test-article";
+  const feedUrl = "https://basketballking.jp/news/world/nba/feed";
+  const articleUrl = "https://basketballking.jp/news/test-article";
   const xml = `<?xml version="1.0"?>
 <!-- feed --><!-- metadata --><rss><channel><item><title>Live RSS fixture</title><link>${articleUrl}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<p>RSS article</p>]]></description></item></channel></rss>`;
   const upstream = vi
@@ -50,6 +52,10 @@ test("serves hosted RSS headlines and their article content", async () => {
     const list = await worker.fetch(
       new Request("https://app.example/api/news"),
       env,
+    );
+    expect(upstream).toHaveBeenCalledTimes(7);
+    expect(upstream.mock.calls.map(([url]) => String(url))).not.toContain(
+      "https://www.theguardian.com/sport/nba/rss",
     );
     expect(list.status).toBe(200);
     expect(list.headers.get("cache-control")).toBe("private, no-store");
