@@ -27,3 +27,55 @@ test("reads only the requested RSS item and prefers its encoded content", async 
     }),
   );
 });
+
+test.each([
+  [null, "0", "challenge", "absent", "zero", true],
+  ["", "00", "unknown-marker", "empty", "zero", false],
+  ["private response text", "21", "", "nonempty", "positive", false],
+  ["read-error", "invalid", "", "read-error", "unknown", false],
+] as const)(
+  "classifies Guardian 406 without logging upstream text (%s)",
+  async (content, length, marker, state, declared, challenge) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      vi.stubGlobal("fetch", async (url: string) => {
+        if (url !== "https://www.theguardian.com/sport/nba/rss")
+          return new Response("<rss><channel></channel></rss>", {
+            headers: { "content-type": "application/rss+xml" },
+          });
+        const body =
+          content === "read-error"
+            ? new ReadableStream({
+                start(controller) {
+                  controller.error(new Error("private error"));
+                },
+              })
+            : content;
+        return new Response(body, {
+          status: 406,
+          headers: {
+            "content-type": "text/html",
+            "content-length": length,
+            "cf-mitigated": marker,
+          },
+        });
+      });
+      await rssApi("/api/news");
+      expect(
+        warn.mock.calls.filter(
+          ([, fields]) => fields?.source === "guardian-nba",
+        ),
+      ).toEqual([
+        [
+          "RSS feed unavailable",
+          {
+            source: "guardian-nba",
+            reason: `HTTP 406 (unexpected upstream response, format: html) (body=${state}, declared=${declared}, challengeMarker=${challenge})`,
+          },
+        ],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  },
+);

@@ -6,38 +6,29 @@ const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 
 class UpstreamError extends Error {}
 
-async function guardianErrorDetails(response: Response) {
+async function bodyState(response: Response) {
   const reader = response.body?.getReader();
-  if (!reader) return " (HTML response has no body)";
-  const decoder = new TextDecoder();
-  let sample = "";
-  let remaining = 16_384;
+  if (!reader) return "absent";
   try {
-    while (remaining > 0) {
+    for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
-      const chunk = value.subarray(0, remaining);
-      sample += decoder.decode(chunk, { stream: true });
-      remaining -= chunk.byteLength;
+      if (done) return "empty";
+      if (value.byteLength > 0) return "nonempty";
     }
-    sample += decoder.decode();
   } catch {
-    return " (unable to read HTML error page)";
+    return "read-error";
   } finally {
     await reader.cancel().catch(() => {});
   }
+}
 
-  const excerpt = sample
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, " ")
-    .replace(/<[^>]*(?:>|$)/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 240);
-  const bytesRead = 16_384 - remaining;
-  return excerpt
-    ? ` (HTML text: ${JSON.stringify(excerpt)})`
-    : ` (no text in HTML prefix; ${bytesRead} bytes read)`;
+async function guardianErrorDetails(response: Response) {
+  const length = response.headers.get("content-length") ?? "";
+  let declared = "unknown";
+  if (/^0+$/.test(length)) declared = "zero";
+  else if (/^[0-9]+$/.test(length)) declared = "positive";
+  const challenge = response.headers.get("cf-mitigated") === "challenge";
+  return ` (body=${await bodyState(response)}, declared=${declared}, challengeMarker=${challenge})`;
 }
 
 async function upstream(source: Source, accept: RegExp) {
@@ -53,11 +44,7 @@ async function upstream(source: Source, accept: RegExp) {
   if (!response.ok || !accept.test(contentType)) {
     const format = /html/i.test(contentType) ? "html" : "other";
     let detail = "";
-    if (
-      source.id === "guardian-nba" &&
-      response.status === 406 &&
-      format === "html"
-    ) {
+    if (source.id === "guardian-nba" && response.status === 406) {
       detail = await guardianErrorDetails(response);
     } else {
       await response.body?.cancel();
