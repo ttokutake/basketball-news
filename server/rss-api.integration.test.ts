@@ -39,7 +39,7 @@ test.each([
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       vi.stubGlobal("fetch", async (url: string) => {
-        if (!url.includes("theguardian.com"))
+        if (url !== "https://www.theguardian.com/sport/nba/rss")
           return new Response("<rss><channel></channel></rss>", {
             headers: { "content-type": "application/rss+xml" },
           });
