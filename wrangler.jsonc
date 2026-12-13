@@ -5,8 +5,17 @@
   "workers_dev": true,
   "preview_urls": false,
   "main": "./server/worker.ts",
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "persist": true,
+      "invocation_logs": false
+    },
+    "traces": { "enabled": false }
+  },
   "vars": { "DEMO_MODE": "false" },
   "previews": {
+    "observability": { "enabled": false, "traces": { "enabled": false } },
     "vars": { "DEMO_MODE": "true" }
   },
   "assets": {
