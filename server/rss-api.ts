@@ -30,12 +30,19 @@ async function boundedText(response: Response) {
   const reader = response.body?.getReader();
   if (!reader) throw new UpstreamError("Missing upstream body");
   const decoder = new TextDecoder();
+  const prefix = new Uint8Array(2);
   let length = 0;
   let text = "";
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
+      if (done)
+        return {
+          xml: text + decoder.decode(),
+          length,
+          gzip: prefix[0] === 0x1f && prefix[1] === 0x8b,
+        };
+      if (length < 2) prefix.set(value.subarray(0, 2 - length), length);
       length += value.byteLength;
       if (length > 2 * 1024 * 1024)
         throw new UpstreamError("Upstream body too large");
@@ -71,13 +78,37 @@ function isRssDocument(xml: string) {
   return false;
 }
 
+function bodyKind(xml: string, length: number, gzip: boolean) {
+  if (!length) return "empty";
+  if (gzip) return "gzip-prefix";
+  const start = xml.trimStart();
+  if (!start) return "blank";
+  if (/^<(?:!doctype\s+html|html|head|body)(?:\s|>)/i.test(start))
+    return "html-like";
+  return start.startsWith("<") ? "other-markup" : "other";
+}
+
+function encodingKind(headers: Headers) {
+  const encoding = headers.get("content-encoding")?.toLowerCase();
+  if (encoding === undefined) return "absent";
+  return ["gzip", "br", "deflate", "identity", "zstd"].includes(encoding)
+    ? encoding
+    : "other";
+}
+
 async function fetchFeed(source: Source) {
   const response = await upstream(
     source,
     source.rssWithHtmlContentType ? /(?:xml|rss|text\/html)/i : /(?:xml|rss)/i,
   );
-  const xml = await boundedText(response);
-  if (!isRssDocument(xml)) throw new UpstreamError("Expected an RSS document");
+  const { xml, length, gzip } = await boundedText(response);
+  if (!isRssDocument(xml)) {
+    const detail =
+      source.id === "nba-sweetdays"
+        ? ` (body=${bodyKind(xml, length, gzip)}, encoding=${encodingKind(response.headers)})`
+        : "";
+    throw new UpstreamError(`Expected an RSS document${detail}`);
+  }
   return xml;
 }
 
