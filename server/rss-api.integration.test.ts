@@ -61,8 +61,60 @@ test("reads SWEETDAYS article text from the Japanese feed and rejects retired ID
 test.each([
   ["", undefined, "empty", "absent"],
   ["  ", "identity", "blank", "identity"],
-  [" <!DOCTYPE html><html>private", "GZip", "html-like", "gzip"],
-  ["<feed/>", "br", "other-markup", "br"],
+  [
+    " <!DOCTYPE html><html>private",
+    "GZip",
+    "html-like",
+    "gzip, declaration=false, pi=false, doctype=true, root=unknown",
+  ],
+  [
+    "<feed/>",
+    "br",
+    "other-markup",
+    "br, declaration=false, pi=false, doctype=false, root=other",
+  ],
+  [
+    '\uFEFF<?xml version="1.0"?><!-- private --><?test secret?><rss version="2.0">',
+    undefined,
+    "other-markup",
+    "absent, declaration=true, pi=true, doctype=false, root=rss",
+  ],
+  [
+    '<!DOCTYPE rss SYSTEM "https://invalid.example/private"><rss>',
+    undefined,
+    "other-markup",
+    "absent, declaration=false, pi=false, doctype=true, root=unknown",
+  ],
+  [
+    '<a:feed xmlns:a="http://www.w3.org/2005/Atom">',
+    undefined,
+    "other-markup",
+    "absent, declaration=false, pi=false, doctype=false, root=atom",
+  ],
+  [
+    '<x:RDF xmlns:x="http://www.w3.org/1999/02/22-rdf-syntax-ns#">',
+    undefined,
+    "other-markup",
+    "absent, declaration=false, pi=false, doctype=false, root=rdf",
+  ],
+  [
+    "<!--hidden--><html>",
+    undefined,
+    "other-markup",
+    "absent, declaration=false, pi=false, doctype=false, root=html",
+  ],
+  [
+    "<unbound:feed/>",
+    undefined,
+    "other-markup",
+    "absent, declaration=false, pi=false, doctype=false, root=unknown",
+  ],
+  [
+    "<!--" + "x".repeat(2048) + "--><html>",
+    undefined,
+    "other-markup",
+    "absent, declaration=false, pi=false, doctype=false, root=unknown",
+  ],
   ["private", "private-header", "other", "other"],
   [new Uint8Array([31, 139]), "gzip", "gzip-prefix", "gzip"],
 ] as const)(
