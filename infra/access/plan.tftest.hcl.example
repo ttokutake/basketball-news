@@ -1,0 +1,27 @@
+mock_provider "cloudflare" {}
+run "shape" {
+  command = plan
+  variables {
+    existing = {
+      account_id       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      application_id   = "00000000-0000-4000-8000-000000000001"
+      policy_id        = "00000000-0000-4000-8000-000000000002"
+      google_idp_id    = "00000000-0000-4000-8000-000000000003"
+      app_name         = "fixture"
+      policy_name      = "fixture"
+      worker_id        = "fixture"
+      email            = "test@example.invalid"
+      auto_redirect    = false
+      precedence       = 1
+      session_duration = "24h"
+    }
+  }
+}
+override_resource {
+  target = cloudflare_zero_trust_access_application.existing
+  values = { id = "00000000-0000-4000-8000-000000000001" }
+}
+override_resource {
+  target = cloudflare_zero_trust_access_policy.existing
+  values = { id = "00000000-0000-4000-8000-000000000002", reusable = true }
+}

@@ -1,0 +1,70 @@
+terraform {
+  required_version = "= 1.14.3"
+  required_providers {
+    cloudflare = {
+      source  = "cloudflare/cloudflare"
+      version = "= 5.30.0"
+    }
+  }
+}
+
+variable "existing" {
+  sensitive = true
+  type = object({
+    account_id       = string
+    application_id   = string
+    policy_id        = string
+    google_idp_id    = string
+    app_name         = string
+    policy_name      = string
+    worker_id        = string
+    email            = string
+    auto_redirect    = bool
+    precedence       = number
+    session_duration = string
+  })
+}
+
+resource "cloudflare_zero_trust_access_application" "existing" {
+  account_id                = var.existing.account_id
+  name                      = var.existing.app_name
+  type                      = "self_hosted"
+  destinations              = [{ type = "worker", worker_id = var.existing.worker_id }]
+  allowed_idps              = [var.existing.google_idp_id]
+  auto_redirect_to_identity = var.existing.auto_redirect
+  session_duration          = var.existing.session_duration
+  policies                  = [{ id = var.existing.policy_id, precedence = var.existing.precedence }]
+  lifecycle {
+    prevent_destroy = true
+    postcondition {
+      condition     = self.id == var.existing.application_id
+      error_message = "Application mismatch."
+    }
+  }
+}
+
+resource "cloudflare_zero_trust_access_policy" "existing" {
+  account_id = var.existing.account_id
+  name       = var.existing.policy_name
+  decision   = "allow"
+  include    = [{ email = { email = var.existing.email } }]
+  require    = []
+  exclude    = []
+  lifecycle {
+    prevent_destroy = true
+    postcondition {
+      condition     = self.id == var.existing.policy_id && self.reusable == true
+      error_message = "Expected an existing reusable policy."
+    }
+  }
+}
+
+import {
+  to = cloudflare_zero_trust_access_application.existing
+  id = nonsensitive("accounts/${var.existing.account_id}/${var.existing.application_id}")
+}
+
+import {
+  to = cloudflare_zero_trust_access_policy.existing
+  id = nonsensitive("${var.existing.account_id}/${var.existing.policy_id}")
+}
