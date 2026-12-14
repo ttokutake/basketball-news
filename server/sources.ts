@@ -48,14 +48,4 @@ export const sources: readonly Source[] = [
     articlePathPrefix: "/nba/news/",
     imageOrigins: ["https://sportshub.cbsistatic.com"],
   },
-  {
-    id: "nba-sweetdays",
-    league: "NBA",
-    publisher: "NBA SWEETDAYS",
-    feedUrl: "https://nba-sweetdays.com/feed/",
-    articleOrigin: "https://nba-sweetdays.com",
-    articlePathPrefix: "/20",
-    articlePathPattern: /^\/20\d{2}\/\d{2}\/\d{2}\/post-\d+\/?$/,
-    imageOrigins: ["https://nba-sweetdays.com"],
-  },
 ];
