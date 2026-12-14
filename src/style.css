@@ -101,3 +101,21 @@ footer {
 .news-page-marker {
   height: 1px;
 }
+
+#previous-position {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: #254f91;
+  font-size: 0.875rem;
+  font-weight: 700;
+  margin-top: 0.75rem;
+  scroll-margin-bottom: 0.5rem;
+}
+#previous-position::before,
+#previous-position::after {
+  content: "";
+  flex: 1;
+  height: 2px;
+  background: currentColor;
+}
