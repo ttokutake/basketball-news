@@ -41,6 +41,18 @@ test("remembers the list head across scrolling and article navigation, then adva
   await page.goto("/");
   await expect.poll(() => saved(page)).toBe("A");
   await expect(page.getByText(label)).toHaveCount(0);
+  const firstTop = () =>
+    page
+      .locator("li")
+      .first()
+      .evaluate((el) => el.getBoundingClientRect().top);
+  const initialTop = await firstTop();
+  async function expectNaturalStart(id: string) {
+    await expect(page.locator("li button").first()).toHaveText(`見出し ${id}`);
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    expect(await firstTop()).toBe(initialTop);
+    await expect(page.getByText(label)).toBeInViewport();
+  }
   async function openAndReturn() {
     const button = page.getByRole("button", { name: "見出し 14" });
     await button.scrollIntoViewIfNeeded();
@@ -54,14 +66,14 @@ test("remembers the list head across scrolling and article navigation, then adva
   ids.unshift("X", "Y");
   await page.reload();
   await expectBoundary(page, "A");
-  await expectBottom(page);
-  await expect(page.locator("li button").first()).toHaveText("見出し X");
+  await expectNaturalStart("X");
   expect(await saved(page)).toBe("X");
   await openAndReturn();
   await expectBoundary(page, "A");
   ids.unshift("Z");
   await page.reload();
   await expectBoundary(page, "X");
+  await expectNaturalStart("Z");
   await page.reload();
   await expect(page.getByText("見出し Z")).toBeVisible();
   await expect.poll(() => saved(page)).toBe("Z");
