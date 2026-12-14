@@ -188,7 +188,13 @@ async function news(configured: readonly Source[], after?: string) {
   );
   const unavailable = configured
     .filter((_, index) => results[index].status === "rejected")
-    .map((source) => source.publisher);
+    .map(({ publisher, league }) =>
+      configured.some(
+        (source) => source.publisher === publisher && source.league !== league,
+      )
+        ? `${publisher}（${league}）`
+        : publisher,
+    );
   if (unavailable.length === configured.length)
     return Response.json({ unavailable }, { status: 502 });
   const items = results.flatMap((result) =>
