@@ -116,27 +116,15 @@ test("accepts only the four domestic King categories", () => {
   }
 });
 
-test("registers six feeds with only CBS in English and restricts SWEETDAYS links", () => {
+test("registers five feeds with only CBS in English", () => {
   expect(sources.map((s) => s.id).sort()).toEqual([
     "basket-count",
     "basket-count-nba",
     "basketballking-b-league",
     "basketballking-nba",
     "cbs-sports-nba",
-    "nba-sweetdays",
   ]);
   expect(sources.filter((s) => s.language === "en").map((s) => s.id)).toEqual([
     "cbs-sports-nba",
   ]);
-  const sweet = sources.find((s) => s.id === "nba-sweetdays");
-  if (!sweet) throw new Error("missing SWEETDAYS feed");
-  expect(
-    allowsArticle(
-      sweet,
-      new URL("https://nba-sweetdays.com/2026/12/13/post-204144/"),
-    ),
-  ).toBe(true);
-  expect(
-    allowsArticle(sweet, new URL("https://nba-sweetdays.com/2026/12/")),
-  ).toBe(false);
 });

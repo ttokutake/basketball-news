@@ -10,7 +10,6 @@ export type Source = {
   articlePathPrefix: string;
   imageOrigins?: readonly string[];
   categories?: readonly string[];
-  articlePathPattern?: RegExp;
   language?: "en";
   rssWithHtmlContentType?: boolean;
 };
@@ -21,8 +20,7 @@ export function allowsArticle(source: Source, url: URL) {
     !url.username &&
     !url.password &&
     url.origin === source.articleOrigin &&
-    url.pathname.startsWith(source.articlePathPrefix) &&
-    (!source.articlePathPattern || source.articlePathPattern.test(url.pathname))
+    url.pathname.startsWith(source.articlePathPrefix)
   );
 }
 
