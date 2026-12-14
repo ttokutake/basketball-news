@@ -9,7 +9,7 @@ import {
 import type { Headline } from "./news";
 
 const key = "basketball-news:list-position";
-function readPosition() {
+export function readPosition() {
   try {
     return localStorage.getItem(key);
   } catch {
@@ -25,8 +25,13 @@ type Position = {
 };
 const PositionContext = createContext<Position | null>(null);
 
-export function ListPosition({ children }: { children: ReactNode }) {
-  const [previous] = useState(readPosition);
+export function ListPosition({
+  children,
+  previous,
+}: {
+  children: ReactNode;
+  previous: string | null;
+}) {
   const [seeking, setSeeking] = useState(false);
   const [missing, setMissing] = useState(false);
   function finish(notFound: boolean) {

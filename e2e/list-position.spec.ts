@@ -110,3 +110,36 @@ test("keeps the previous marker during a partial feed outage and retry", async (
     page.getByRole("button", { name: "前回の位置へ" }),
   ).toBeVisible();
 });
+
+test("keeps the previous visit marker through article navigation until reload", async ({
+  page,
+}) => {
+  await page.addInitScript((k) => {
+    if (!localStorage.getItem(k)) localStorage.setItem(k, "item-7");
+  }, key);
+  await page.route("**/api/news", (route) =>
+    route.fulfill({
+      json: {
+        items: Array.from({ length: 20 }, (_, i) => headline(i)),
+        unavailable: [],
+      },
+    }),
+  );
+  await page.route("**/api/articles/item-14", (route) =>
+    route.fulfill({ json: { paragraphs: ["記事の本文"] } }),
+  );
+  await page.goto("/");
+  const marked = page.locator("li").filter({ hasText: "前回ここまで" });
+  await expect(marked).toHaveAttribute("data-article", "item-7");
+  const later = page.locator('[data-article="item-14"]');
+  await later.evaluate((el) => el.scrollIntoView({ block: "end" }));
+  await expect
+    .poll(() => page.evaluate((k) => localStorage.getItem(k), key))
+    .toBe("item-14");
+  await later.getByRole("button").click();
+  await expect(page.getByText("記事の本文")).toBeVisible();
+  await page.goBack();
+  await expect(marked).toHaveAttribute("data-article", "item-7");
+  await page.reload();
+  await expect(marked).toHaveAttribute("data-article", "item-14");
+});

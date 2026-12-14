@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { loadCached } from "./cache";
-import { ListPosition, useListPosition } from "./list-position";
+import { ListPosition, readPosition, useListPosition } from "./list-position";
 import {
   ARTICLE_TTL,
   type Article,
@@ -354,6 +354,7 @@ function NewsView({
 }
 
 function App() {
+  const [previous] = useState(readPosition);
   const canTranslate = useTranslationAvailable();
   const [showOriginal, setShowOriginal] = useState(false);
   const [article, setArticle] = useState<Headline | undefined>(
@@ -383,7 +384,7 @@ function App() {
               onToggle={() => setShowOriginal((original) => !original)}
             />
           )}
-          <ListPosition>
+          <ListPosition previous={previous}>
             <NewsView
               open={openArticle}
               translate={canTranslate && !showOriginal}
