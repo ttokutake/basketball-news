@@ -1,8 +1,6 @@
 *
 !.gitignore
-!.terraform.lock.hcl
-!access.tf.example
 !audit.mjs
 !audit.test.mjs
 !README.md
-!plan.tftest.hcl.example
+!expected.example.json

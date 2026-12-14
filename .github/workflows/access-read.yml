@@ -1,0 +1,35 @@
+name: Access read-only comparison
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed:
+        description: Confirmed dedicated scope, Google IdP test and policy ownership in dashboard
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'ttokutake/basketball-news' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.reviewed
+    environment: cloudflare-access-read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: infra/access
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Compare reviewed configuration
+        env:
+          ACCESS_REVIEWED: ${{ inputs.reviewed }}
+          ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
+          ACCESS_EXPECTED_JSON: ${{ secrets.ACCESS_EXPECTED_JSON }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
+        run: node infra/access/audit.mjs

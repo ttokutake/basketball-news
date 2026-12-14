@@ -1,105 +1,166 @@
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { isDeepStrictEqual as equal } from "node:util";
+import template from "./expected.example.json" with { type: "json" };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const fields = {
-  account_id: /^[a-f0-9]{32}$/,
-  application_id: uuid,
-  policy_id: uuid,
-  google_idp_id: uuid,
-  app_name: /^.{1,255}$/,
-  policy_name: /^.{1,255}$/,
-  worker_id: /^[a-zA-Z0-9_-]{1,128}$/,
-  email: /^[^\s@*]+@[^\s@*]+\.[^\s@*]+$/,
-  session_duration: /^(?:\d+(?:ms|s|m|h))+$/,
-};
+const hostname =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const one = (values) =>
+  Array.isArray(values) && values.length === 1 ? values[0] : undefined;
+const text = (value, re) => typeof value === "string" && re.test(value);
 
-export function audit(input, token, run = spawnSync) {
-  const { confirmed_dedicated_worker_and_policy, ...existing } = input;
+function valid(e) {
+  return (
+    e &&
+    equal(Object.keys(e).sort(), Object.keys(template).sort()) &&
+    [e.application_id, e.policy_id, e.google_idp_id].every((v) =>
+      text(v, uuid),
+    ) &&
+    [e.app_name, e.policy_name].every((v) => text(v, /^\S.{0,254}$/)) &&
+    text(e.hostname, hostname) &&
+    text(e.path, /^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/) &&
+    (e.worker_id === null ||
+      (text(e.worker_id, /^[a-zA-Z0-9_-]{1,128}$/) && e.path === "/")) &&
+    typeof e.auto_redirect === "boolean" &&
+    Number.isSafeInteger(e.precedence) &&
+    e.precedence >= 0 &&
+    text(e.session_duration, /^(?:\d+(?:ms|s|m|h))+$/)
+  );
+}
+
+function target(app, e) {
+  const d = one(app.destinations);
+  const uri = e.hostname + (e.path === "/" ? "" : e.path);
+  if (app.domain !== undefined && app.domain !== uri) return false;
   if (
-    !token ||
-    confirmed_dedicated_worker_and_policy !== true ||
-    Object.keys(existing).length !== Object.keys(fields).length + 2 ||
-    !Object.entries(fields).every(
-      ([k, re]) => typeof existing[k] === "string" && re.test(existing[k]),
-    ) ||
-    typeof existing.auto_redirect !== "boolean" ||
-    !Number.isSafeInteger(existing.precedence) ||
-    existing.precedence < 0
+    app.self_hosted_domains !== undefined &&
+    !equal(app.self_hosted_domains, [uri])
   )
     return false;
-  const cwd = mkdtempSync("/tmp/access-plan-");
-  try {
-    for (const [src, dest] of [
-      ["access.tf.example", "main.tf"],
-      [".terraform.lock.hcl", ".terraform.lock.hcl"],
-    ])
-      copyFileSync(new URL(src, import.meta.url), join(cwd, dest));
-    const env = {
-      PATH: process.env.PATH,
-      HOME: cwd,
-      TMPDIR: cwd,
-      CHECKPOINT_DISABLE: "1",
-      TF_IN_AUTOMATION: "true",
-    };
-    const options = {
-      cwd,
-      env,
-      encoding: "utf8",
-      timeout: 120000,
-      stdio: ["ignore", "pipe", "pipe"],
-    };
-    if (
-      run("terraform", ["init", "-input=false", "-lockfile=readonly"], options)
-        .status !== 0
+  if (e.worker_id === null) return equal(d, { type: "public", uri });
+  // A worker binding alone doesn't establish the public hostname.
+  return (
+    (app.domain === uri || equal(app.self_hosted_domains, [uri])) &&
+    (equal(d, { type: "worker", worker_id: e.worker_id }) ||
+      equal(d, { type: "worker", worker_id: e.worker_id, uri }))
+  );
+}
+
+function unrelated(app, e) {
+  // Unknown routes, wildcard matches and other Worker bindings need manual review.
+  if (
+    app.type !== "self_hosted" ||
+    !Array.isArray(app.destinations) ||
+    !app.destinations.length ||
+    !Array.isArray(app.policies) ||
+    !app.policies.every((p) => text(p?.id, uuid) && p.id !== e.policy_id)
+  )
+    return false;
+  const separate = (uri) =>
+    typeof uri === "string" &&
+    hostname.test(uri.split("/")[0]) &&
+    uri.split("/")[0] !== e.hostname;
+  return (
+    app.destinations.every((d) => d?.type === "public" && separate(d.uri)) &&
+    (app.domain === undefined || separate(app.domain)) &&
+    (app.self_hosted_domains === undefined ||
+      app.self_hosted_domains.every(separate))
+  );
+}
+
+function matches(app, policy, e, email) {
+  const binding = one(app.policies);
+  return (
+    app.id === e.application_id &&
+    app.name === e.app_name &&
+    app.type === "self_hosted" &&
+    target(app, e) &&
+    equal(app.allowed_idps, [e.google_idp_id]) &&
+    app.auto_redirect_to_identity === e.auto_redirect &&
+    app.session_duration === e.session_duration &&
+    (app.options_preflight_bypass ?? false) === false &&
+    [binding, policy].every((p) =>
+      [
+        "approval_required",
+        "isolation_required",
+        "purpose_justification_required",
+      ].every((key) => p?.[key] === undefined || p[key] === false),
+    ) &&
+    binding?.id === e.policy_id &&
+    binding.precedence === e.precedence &&
+    policy.id === e.policy_id &&
+    policy.name === e.policy_name &&
+    policy.decision === "allow" &&
+    policy.reusable === true &&
+    policy.app_count === 1 &&
+    equal(policy.include, [{ email: { email } }]) &&
+    equal(policy.require, []) &&
+    equal(policy.exclude, []) &&
+    ["decision", "name", "include", "require", "exclude", "reusable"].every(
+      (k) => !(k in binding) || equal(binding[k], policy[k]),
     )
-      return false;
-    const result = run("terraform", ["plan", "-input=false", "-json"], {
-      ...options,
-      env: {
-        ...env,
-        CLOUDFLARE_API_TOKEN: token,
-        TF_VAR_existing: JSON.stringify(existing),
-      },
-    });
-    if (result.status !== 0) return false;
-    const events = result.stdout
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const summaries = events.filter((event) => event.type === "change_summary");
-    const c = summaries[0]?.changes;
-    return (
-      !events.some((event) => event.type === "diagnostic") &&
-      summaries.length === 1 &&
-      c?.operation === "plan" &&
-      c.import === 2 &&
-      c.add === 0 &&
-      c.change === 0 &&
-      c.remove === 0 &&
-      c.action_invocation === 0
+  );
+}
+
+export async function audit(env, request = fetch) {
+  try {
+    const {
+      ACCESS_ACCOUNT_ID: account,
+      ACCESS_OWNER_EMAIL: email,
+      CLOUDFLARE_ACCESS_READ_TOKEN: token,
+    } = env;
+    const e = JSON.parse(env.ACCESS_EXPECTED_JSON);
+    if (
+      env.ACCESS_REVIEWED !== "true" ||
+      !valid(e) ||
+      !text(account, /^[a-f0-9]{32}$/) ||
+      !text(token, /^\S+$/) ||
+      !text(email, /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/)
+    )
+      return "STOP: inputs";
+    async function get(path) {
+      const response = await request(
+        `https://api.cloudflare.com/client/v4/accounts/${account}/access/${path}`,
+        {
+          method: "GET",
+          redirect: "error",
+          signal: AbortSignal.timeout(15000),
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (response.status !== 200) throw new Error();
+      const body = await response.json();
+      if (body.success !== true || !equal(body.errors, []) || !body.result)
+        throw new Error();
+      return body;
+    }
+    const { result: apps, result_info: info } = await get(
+      "apps?page=1&per_page=50",
     );
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    if (
+      !Array.isArray(apps) ||
+      info?.page !== 1 ||
+      info.total_pages !== 1 ||
+      info.count !== apps.length ||
+      info.total_count !== apps.length ||
+      !apps.every((a) => text(a?.id, uuid)) ||
+      new Set(apps.map((a) => a.id)).size !== apps.length ||
+      !apps.some((a) => a.id === e.application_id) ||
+      !apps.every((a) => a.id === e.application_id || unrelated(a, e))
+    )
+      return "STOP: scope";
+    const { result: app } = await get(`apps/${e.application_id}`);
+    const { result: policy } = await get(`policies/${e.policy_id}`);
+    const listed = apps.find((a) => a.id === e.application_id);
+    if (!matches(app, policy, e, email) || !matches(listed, policy, e, email))
+      return "STOP: drift or incomplete fields";
+    return "MATCH: checked fields only";
+  } catch {
+    return "STOP: invalid input or API failure";
   }
 }
 
 if (import.meta.main) {
-  let ok = false;
-  try {
-    if (process.argv.length === 2)
-      ok = audit(
-        JSON.parse(readFileSync(0, "utf8")),
-        process.env.CLOUDFLARE_API_TOKEN,
-      );
-  } catch {
-    ok = false;
-  }
-  console.log(
-    ok
-      ? "2 imports planned, 0 add, 0 change, 0 destroy"
-      : "STOP: unverified configuration or drift",
-  );
-  process.exitCode = ok ? 0 : 1;
+  const result = await audit(process.env);
+  console.log(result);
+  process.exitCode = result.startsWith("MATCH:") ? 0 : 1;
 }

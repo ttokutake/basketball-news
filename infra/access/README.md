@@ -1,25 +1,37 @@
-# Access の非公開照合（試験用）
+# Cloudflare Access の読み取り照合
 
-本番構成は未確認です。Terraform 1.14.3 と Cloudflare Provider 5.30.0 を固定し、既存の[アプリ](https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/docs/resources/zero_trust_access_application.md)と[再利用可能ポリシー](https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/docs/resources/zero_trust_access_policy.md)の import を plan 内だけで試します。state への取り込み、apply、自動同期、CI 実行は行いません。Workers Builds の設定とは独立です。
+**本番未照合。** [空の形式見本](expected.example.json)は実測値を含まない。実値は管理者が非公開で決める。対象はアカウント配下の専用 self_hosted アプリと、それだけが使用する再利用可能なポリシー各1件。設定変更・同期・永続化は行わない。現在の構成が合わなければ照合を止め、実装の対応範囲を再検討する。照合のために保護を緩めない。
 
-## 前提
+## 初回準備と毎回の確認
 
-非公開の管理画面で basketball-news 専用のアカウント配下の self_hosted アプリ、対象 Worker 1件の All traffic、例外なし、許可 IdP が既存 Google 1件、ポリシーは他で使用されていない再利用可能な Allow 1件でメール完全一致1人、Require・Exclude なし、その他は既定拒否であることを確認します。共有、アプリ内専用ルール、追加の拒否条件、他の認証方式、対象不明などはここで停止し、現状に合わせてコードを再検討します。設定をテンプレートに合わせないでください。共有状況と IdP 種別はこの plan だけでは検証できません。
+1. 管理者が Zero Trust で対象アカウント、アプリ、実際の hostname と path、Worker との対応、全経路と例外を照合する。親・子パス、ワイルドカード、別ホストや別ゾーン、プレビュー URL、共有ルール、別の認証経路、サービス用例外、組織の設定も調べる。対象外への迂回がないこと、専用の Allow 1件、本人メール完全一致のみ、残りは拒否、追加条件なしを確認する。アカウント全体を閲覧できない場合は中止。
+2. 下記の Google IdP の種類、有効性、Test 成功、対象アプリで唯一許可された ID を毎回確認する。アプリとポリシーの ID・名称、優先順位、セッション、有効範囲を独立してレビューし、承認済みの期待値として保持する。現状を無条件にコピーしない。
+3. GitHub の Settings → Environments で **cloudflare-access-read** を用意。Selected branches and tags で branch の main だけを許可し、タグ・PR は許可しない。main 自体を保護し、承認者を設定して自己承認を禁止。保護できない場合は登録・実行しない。リポジトリ共通や組織共通の Secret に置かない。#17 の cloudflare-builds-read / CLOUDFLARE_BUILDS_READ_TOKEN と分離する。
 
-## 読み取り専用の実行
+| Environment の種類 | 名前 | 登録内容 |
+| --- | --- | --- |
+| Variable | ACCESS_ACCOUNT_ID | 対象の32桁の小文字16進 ID |
+| Secret | ACCESS_EXPECTED_JSON | 見本と同じキーだけを持つ非公開 JSON。アプリ・再利用ポリシー・Google IdP は UUID。auto_redirect は真偽値、precedence は非負整数、session_duration は API 表記の文字列 |
+| Secret | ACCESS_OWNER_EMAIL | 許可する本人のアドレス1件。完全一致 |
+| Secret | CLOUDFLARE_ACCESS_READ_TOKEN | この用途だけに発行。Account → Access: Apps and Policies → Read、Include → 対象アカウント1件のみ。有効期限を設定。Write、IdP 設定、Workers、広範な Zero Trust 権限は付けない |
 
-信頼できる非公開の Linux 端末で Node 26、Terraform を使います。対象アカウントだけに限定した短期の Access: Apps and Policies Read を環境変数 `CLOUDFLARE_API_TOKEN` に安全に注入します。[アプリ GET](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/get/) と [ポリシー GET](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/) だけが目的です。書き込み権限や OAuth secret は不要です。
+hostname はスキーム・ポートなしの小文字、path はルートなら /、他は /news のような単純なパス。Worker 全体なら worker_id を指定し path は /。公開 URI だけの構成では worker_id を null とする。Worker のみでホストの裏付けが返らない場合、複数の宛先、ワイルドカード等は停止する。メール、実値 JSON、トークンをファイル、コマンド引数、PR、ログに書かない。
 
-リポジトリ外の暗号化領域に所有者のみ読める JSON オブジェクトを用意します。キーは次のとおりです。
+## 実行と判定
 
-- 文字列で account_id、application_id、policy_id、google_idp_id（既存 Access IdP UUID）、app_name、policy_name、worker_id（destination の値）、email、session_duration
-- 真偽値で auto_redirect（auto_redirect_to_identity の現状値）、整数で precedence
-- 上記前提を確認できた場合のみ confirmed_dedicated_worker_and_policy を true
+- PR では Node 26 で `node --test infra/access/audit.test.mjs`。標準 fetch の代わりにローカルの固定応答を使用し、資格情報は不要。
+- 実測はレビュー済みのコードが保護 main に入った後のみ。Actions → Access read-only comparison → Run workflow で main を選び、上記確認後に reviewed をオンにする。承認者は対象 SHA とワークフロー、照合コードを確認してから許可する。未確認なら実行しない。条件を満たさずスキップされたジョブは照合結果に数えない。過去の実行の再利用を避ける。
+- 対象 SHA を checkout し、依存追加なしで `node infra/access/audit.mjs` を実行。専用の環境値はこのステップだけに渡す。PR の checkout、成果物、入力 JSON は使わない。
+- 公式 API の https://api.cloudflare.com/client/v4/accounts/{account_id}/access/ 配下で [apps 一覧](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/list/)、[apps/{application_id}](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/get/)、[policies/{policy_id}](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/) を GET する。リダイレクト禁止、各15秒。IdP 設定や OAuth 資格情報は取得しない。
+- 一覧と詳細の両方で対象、名称、宛先、許可 IdP 1件、リダイレクト、セッション、ポリシー紐付けと順位を比較。ポリシーは reusable、app_count が1、allow、include が厳密に単一 email、require と exclude は明示的な空配列。追加の承認・分離・理由要求や OPTIONS バイパスが有効なら停止。
+- 終了0の **MATCH: checked fields only** は比較項目だけの一致。IdP の稼働、別ゾーン、一覧から不可視の設定、Worker 実ルート、セッションや実効的な認可は証明しない。API の実際の返却形式も初回実測待ち。
+- 終了1の **STOP** は未確認。inputs は入力、scope は一覧の件数・ページ情報不足、複数ページ、同一ホスト、他 Worker や不明なアプリなど。drift or incomplete fields は差分または必要項目不足。invalid input or API failure は JSON 不正、403、429、タイムアウト、API エラー等。値や応答本文は表示しない。権限やレスポンス仕様を非公開で点検し、不明なら停止を維持する。別トークンへの切替や自動修正は行わない。
 
-`node infra/access/audit.mjs < /private/path/input.json` を実行します。子プロセスには必要な環境だけを渡し、import ID を含み得る出力はメモリ内で判定します。2 import、追加・変更・削除・アクションが全てゼロ、診断なしだけが成功です。失敗時は対象と設定を非公開で再確認します。plan は保存せず、専用一時ディレクトリは終了時に削除します。強制終了時の残留に備え /tmp も非公開の揮発領域を使います。生出力・入力・state は共有禁止です。
+## Google OAuth の手動設定手順
 
-## オフライン検証と Google
+[Cloudflare 公式 Google 手順](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/google/)と対象チームの画面で再確認する。既存 IdP が正常ならテストと参照確認だけで終了する。以下の作成・変更は別途承認された場合に限る。
 
-`node --test infra/access/audit.test.mjs` で判定を検証します。Terraform 側のテストは秘密情報のない空の一時ディレクトリに lock ファイルと両 example をコピーし、末尾の .example を外して init -lockfile=readonly、validate、test を実行します。初回は Provider ダウンロードが必要です。テストは架空のリソースで plan のみを実行します。
-
-Google Auth Platform の [Branding・Audience・Data Access](https://developers.google.com/workspace/guides/configure-oauth-consent) と [Clients のウェブアプリ](https://developers.google.com/identity/protocols/oauth2/web-server) はコンソールで現状を確認します。承認済みリダイレクト URI は [Cloudflare の Google 連携手順](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/google/) のチームドメインと /cdn-cgi/access/callback に完全一致するか確認します。IdP やクライアントの作成・更新、secret の表示や取り込みは行いません。
+1. 既存の管理セッションと復旧経路を確保し、共有先と影響を確認。Google Cloud Console の対象プロジェクトで Google Auth Platform → Branding にアプリ名、サポート連絡先、管理連絡先を設定。Audience は個人アカウントなら External、Testing なら本人だけをテストユーザーに追加。組織限定の場合は適用可能な Internal を確認。不要なスコープや一般公開を追加しない。
+2. Cloudflare Zero Trust → Settings → Team name and domain で実際のチームドメインを確認。Google Auth Platform → Clients → Create client → Web application で Authorized JavaScript origins に `https://<your-team-name>.cloudflareaccess.com`、Authorized redirect URIs に `https://<your-team-name>.cloudflareaccess.com/cdn-cgi/access/callback` を登録。プレースホルダーを実チーム名に置換し、公式画面と末尾まで一致させる。
+3. Google 発行の Client ID と Client secret を管理者が Cloudflare Zero Trust の Identity providers → Google の承認済み専用設定に直接入力。既存共有 IdP は上書きしない。既存の秘密値を表示・取得せず、GitHub、チャット、ログ、画像には転記しない。
+4. アプリを変更する前に IdP の Test を実施。本人認証と返るメールを非公開で確認し、許可 IdP と専用ポリシーを再点検。承認済みの検証時は別セッションで未認証の遮断、本人の成功、許可外のテスト利用者の拒否を順に確認する。検証できない項目は未確認とし、失敗時は元の管理経路を維持して中止する。
