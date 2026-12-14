@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { loadCached } from "./cache";
 import {
@@ -242,12 +248,51 @@ function ArticleView({ item }: { item: Headline }) {
 
 const isComplete = (news: News) => news.unavailable.length === 0;
 
+// Limit initial loading to three pages including the first one.
+const initialPages = 3;
+type Alignment = { remaining: number; stop: () => void };
+
+function useInitialAlignment() {
+  const [active, setActive] = useState(true);
+  const stop = useCallback(() => setActive(false), []);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const options = { passive: true, signal: controller.signal };
+    for (const event of ["wheel", "touchmove", "scroll", "pointerdown"]) {
+      window.addEventListener(event, stop, options);
+    }
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          [
+            "ArrowUp",
+            "ArrowDown",
+            "PageUp",
+            "PageDown",
+            "Home",
+            "End",
+            " ",
+          ].includes(event.key)
+        )
+          stop();
+      },
+      options,
+    );
+    return () => controller.abort();
+  }, [active, stop]);
+  return active ? { remaining: initialPages, stop } : undefined;
+}
+
 function NextNewsPage({
+  alignment,
   previous,
   after,
   open,
   translate,
 }: {
+  alignment?: Alignment;
   previous: string | null;
   after: string;
   open: (item: Headline) => void;
@@ -255,6 +300,10 @@ function NextNewsPage({
 }) {
   const marker = useRef<HTMLDivElement>(null);
   const [load, setLoad] = useState(false);
+  const preload = Boolean(alignment);
+  useEffect(() => {
+    if (preload) setLoad(true);
+  }, [preload]);
   useEffect(() => {
     const element = marker.current;
     if (!element) return;
@@ -272,6 +321,7 @@ function NextNewsPage({
   }, []);
   return load ? (
     <NewsView
+      alignment={alignment}
       previous={previous}
       after={after}
       open={open}
@@ -283,12 +333,14 @@ function NextNewsPage({
 }
 
 function NewsView({
+  alignment,
   previous,
   onHead,
   after,
   open,
   translate,
 }: {
+  alignment?: Alignment;
   previous: string | null | undefined;
   onHead?: (id: string) => void;
   after?: string;
@@ -310,10 +362,33 @@ function NewsView({
   const complete =
     news.status === "ready" && news.value && isComplete(news.value);
   const head = complete && items?.[0]?.id;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (head && onHead && previous === undefined) onHead(head);
   }, [head, onHead, previous]);
   const boundary = complete && previous ? previous : null;
+  const found = boundary && items?.some((item) => item.id === boundary);
+  const card = useRef<HTMLLIElement>(null);
+  const stop = alignment?.stop;
+  const canContinue = Boolean(next && alignment && alignment.remaining > 1);
+  useLayoutEffect(() => {
+    if (!stop || news.status === "loading" || news.status === "updating")
+      return;
+    if (!head || previous === null) {
+      stop();
+      return;
+    }
+    if (previous === undefined) return;
+    if (found && card.current) {
+      const element = card.current;
+      // When only a few headlines arrived, leave space above them instead
+      // of filling the bottom of the viewport with older articles.
+      const gap = window.innerHeight - element.getBoundingClientRect().bottom;
+      if (gap > 0 && element.parentElement)
+        element.parentElement.style.paddingTop = `${gap}px`;
+      element.scrollIntoView({ block: "end", behavior: "instant" });
+      stop();
+    } else if (!canContinue) stop();
+  }, [stop, news.status, head, previous, canContinue, found]);
 
   return (
     <>
@@ -329,7 +404,11 @@ function NewsView({
       {!after && items?.length === 0 && <p>表示できる記事はありません。</p>}
       <ul className="headlines">
         {items?.map((item) => (
-          <li key={item.id} data-article={item.id}>
+          <li
+            key={item.id}
+            ref={item.id === boundary ? card : undefined}
+            data-article={item.id}
+          >
             {item.id === boundary && (
               <div className="list-boundary">ここから前回の一覧</div>
             )}
@@ -352,9 +431,12 @@ function NewsView({
       </ul>
       {next && (
         <NextNewsPage
-          previous={
-            items?.some((item) => item.id === boundary) ? null : boundary
+          alignment={
+            alignment && canContinue && head && boundary && !found
+              ? { remaining: alignment.remaining - 1, stop: alignment.stop }
+              : undefined
           }
+          previous={found ? null : boundary}
           key={next}
           after={next}
           open={open}
@@ -366,6 +448,7 @@ function NewsView({
 }
 
 function App() {
+  const alignment = useInitialAlignment();
   // undefined until the first complete, non-empty list in this document.
   const [previous, setPrevious] = useState<string | null>();
   function rememberHead(id: string) {
@@ -391,6 +474,7 @@ function App() {
   }, []);
 
   function openArticle(item: Headline) {
+    alignment?.stop();
     history.pushState({ basketballArticle: item }, "");
     setArticle(item);
   }
@@ -410,6 +494,7 @@ function App() {
 
           <NewsView
             onHead={rememberHead}
+            alignment={alignment}
             previous={previous}
             open={openArticle}
             translate={canTranslate && !showOriginal}
@@ -420,6 +505,7 @@ function App() {
   );
 }
 
+history.scrollRestoration = "manual";
 const root = document.getElementById("root");
 if (root)
   createRoot(root).render(

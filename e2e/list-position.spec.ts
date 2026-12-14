@@ -54,6 +54,7 @@ test("remembers the list head across scrolling and article navigation, then adva
   ids.unshift("X", "Y");
   await page.reload();
   await expectBoundary(page, "A");
+  await expectBottom(page);
   await expect(page.locator("li button").first()).toHaveText("見出し X");
   expect(await saved(page)).toBe("X");
   await openAndReturn();
@@ -67,36 +68,123 @@ test("remembers the list head across scrolling and article navigation, then adva
   await expect(page.getByText(label)).toHaveCount(0);
 });
 
-test("waits for ordinary pagination to reveal the boundary", async ({
+async function expectBottom(page: Page) {
+  await expect
+    .poll(() =>
+      page
+        .locator('[data-article="A"]')
+        .evaluate((el) =>
+          Math.abs(el.getBoundingClientRect().bottom - innerHeight),
+        ),
+    )
+    .toBeLessThan(2);
+}
+
+test("starts at the previous head and scrolls up toward the newest article", async ({
+  page,
+}) => {
+  await page.addInitScript((k) => localStorage.setItem(k, "A"), key);
+  const ids = [
+    ...Array.from({ length: 12 }, (_, i) => String(i)),
+    "A",
+    "older",
+  ];
+  await page.route("**/api/news", (route) =>
+    route.fulfill({ json: { items: ids.map(headline), unavailable: [] } }),
+  );
+  await page.goto("/");
+  await expectBoundary(page, "A");
+  await expectBottom(page);
+  await expect(page.getByText("見出し 11")).toBeInViewport();
+  await expect(page.getByText("見出し older")).not.toBeInViewport();
+  await page.mouse.wheel(0, -2500);
+  await expect(page.getByText("見出し 0", { exact: true })).toBeInViewport();
+  expect(await saved(page)).toBe("0");
+  await page.route("**/api/articles/0", (route) =>
+    route.fulfill({ json: { paragraphs: ["記事の本文"] } }),
+  );
+  await page.getByRole("button", { name: "見出し 0", exact: true }).click();
+  await expect(page.getByText("記事の本文")).toBeVisible();
+  await page.goBack();
+  await expectBoundary(page, "A");
+  await expect(page.getByText("見出し 0", { exact: true })).toBeInViewport();
+});
+
+for (const interrupt of [false, true]) {
+  test(
+    interrupt
+      ? "cancels pending alignment on manual scroll"
+      : "loads the second page once for initial alignment",
+    async ({ page }) => {
+      await page.addInitScript((k) => localStorage.setItem(k, "A"), key);
+      let requests = 0;
+      await page.route("**/api/news", (route) =>
+        route.fulfill({
+          json: {
+            items: Array.from({ length: 20 }, (_, i) => headline(String(i))),
+            nextCursor: "next",
+            unavailable: [],
+          },
+        }),
+      );
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route("**/api/news?after=next", async (route) => {
+        requests++;
+        await gate;
+        return route.fulfill({
+          json: { items: [headline("Y"), headline("A")], unavailable: [] },
+        });
+      });
+      await page.goto("/");
+      await expect.poll(() => requests).toBe(1);
+      if (interrupt) {
+        await page.mouse.wheel(0, 350);
+        await expect
+          .poll(() => page.evaluate(() => scrollY))
+          .toBeGreaterThan(0);
+      }
+      const before = await page.evaluate(() => scrollY);
+      release();
+      await expectBoundary(page, "A");
+      if (interrupt) expect(await page.evaluate(() => scrollY)).toBe(before);
+      else await expectBottom(page);
+      expect(requests).toBe(1);
+      expect(await saved(page)).toBe("0");
+    },
+  );
+}
+
+test("stops after three pages and still marks a later match on manual pagination", async ({
   page,
 }) => {
   await page.addInitScript((k) => localStorage.setItem(k, "A"), key);
   let requests = 0;
-  await page.route("**/api/news", (route) =>
-    route.fulfill({
+  await page.route("**/api/news*", (route) => {
+    const n = ++requests;
+    return route.fulfill({
       json: {
-        items: Array.from({ length: 20 }, (_, i) => headline(String(i))),
-        nextCursor: "next",
+        items:
+          n === 4
+            ? [headline("A")]
+            : Array.from({ length: 20 }, (_, i) =>
+                headline(String(n * 20 + i)),
+              ),
+        nextCursor: n < 4 ? String(n) : undefined,
         unavailable: [],
       },
-    }),
-  );
-  await page.route("**/api/news?after=next", (route) => {
-    requests++;
-    return route.fulfill({
-      json: { items: [headline("Y"), headline("A")], unavailable: [] },
     });
   });
   await page.goto("/");
-  await expect.poll(() => saved(page)).toBe("0");
-  expect(requests).toBe(0);
-  await expect(page.getByText(label)).toHaveCount(0);
-  await page.mouse.wheel(0, 3000);
+  await expect(page.locator("li")).toHaveCount(60);
+  await expect(page.getByText("見出し 20")).toBeInViewport();
+  expect(requests).toBe(3);
+  await page.mouse.wheel(0, 10000);
   await expectBoundary(page, "A");
-  await page.mouse.wheel(0, 600);
-  await expect(page.getByText(label)).toBeInViewport();
-  expect(requests).toBe(1);
-  expect(await saved(page)).toBe("0");
+  expect(requests).toBe(4);
+  expect(await saved(page)).toBe("20");
 });
 
 test("keeps the last complete head through failures, empty lists and partial results", async ({
