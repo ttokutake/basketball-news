@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { loadCached } from "./cache";
-import { ListPosition, readPosition, useListPosition } from "./list-position";
 import {
   ARTICLE_TTL,
   type Article,
@@ -22,12 +27,13 @@ function useResource<T>(
   ttl: number,
   canCache?: (value: T) => boolean,
   decode?: (value: T) => T,
+  refreshOnMount = false,
 ) {
   const [value, setValue] = useState<T>();
   const [status, setStatus] = useState<
     "loading" | "updating" | "ready" | "error" | "source-only"
   >("loading");
-  const [attempt, setAttempt] = useState(0);
+  const [attempt, setAttempt] = useState(refreshOnMount ? 1 : 0);
 
   useEffect(() => {
     let active = true;
@@ -242,21 +248,63 @@ function ArticleView({ item }: { item: Headline }) {
 
 const isComplete = (news: News) => news.unavailable.length === 0;
 
+// Limit initial loading to three pages including the first one.
+const initialPages = 3;
+type Alignment = { remaining: number; stop: () => void };
+
+function useInitialAlignment() {
+  const [active, setActive] = useState(true);
+  const stop = useCallback(() => setActive(false), []);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const options = { passive: true, signal: controller.signal };
+    for (const event of ["wheel", "touchmove", "scroll", "pointerdown"]) {
+      window.addEventListener(event, stop, options);
+    }
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          [
+            "ArrowUp",
+            "ArrowDown",
+            "PageUp",
+            "PageDown",
+            "Home",
+            "End",
+            " ",
+          ].includes(event.key)
+        )
+          stop();
+      },
+      options,
+    );
+    return () => controller.abort();
+  }, [active, stop]);
+  return active ? { remaining: initialPages, stop } : undefined;
+}
+
 function NextNewsPage({
-  seek,
+  alignment,
+  previous,
   after,
   open,
   translate,
 }: {
-  seek: boolean;
+  alignment?: Alignment;
+  previous: string | null;
   after: string;
   open: (item: Headline) => void;
   translate: boolean;
 }) {
   const marker = useRef<HTMLDivElement>(null);
   const [load, setLoad] = useState(false);
+  const preload = Boolean(alignment);
   useEffect(() => {
-    if (seek) setLoad(true);
+    if (preload) setLoad(true);
+  }, [preload]);
+  useEffect(() => {
     const element = marker.current;
     if (!element) return;
     const observer = new IntersectionObserver(
@@ -270,19 +318,31 @@ function NextNewsPage({
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [seek]);
-  return load || seek ? (
-    <NewsView after={after} open={open} translate={translate} />
+  }, []);
+  return load ? (
+    <NewsView
+      alignment={alignment}
+      previous={previous}
+      after={after}
+      open={open}
+      translate={translate}
+    />
   ) : (
     <div ref={marker} className="news-page-marker" aria-hidden="true" />
   );
 }
 
 function NewsView({
+  alignment,
+  previous,
+  onHead,
   after,
   open,
   translate,
 }: {
+  alignment?: Alignment;
+  previous: string | null | undefined;
+  onHead?: (id: string) => void;
   after?: string;
   open: (item: Headline) => void;
   translate: boolean;
@@ -290,11 +350,45 @@ function NewsView({
   const url = after
     ? `/api/news?after=${encodeURIComponent(after)}`
     : "/api/news";
-  const news = useResource<News>(url, NEWS_TTL, isComplete);
+  const news = useResource<News>(
+    url,
+    NEWS_TTL,
+    isComplete,
+    undefined,
+    !after && previous === undefined,
+  );
   const next = news.value?.nextCursor;
   const items = news.value?.items;
-  const ready = news.status === "ready";
-  const { list, previous, loadNext } = useListPosition(items, ready, !next);
+  const complete =
+    news.status === "ready" && news.value && isComplete(news.value);
+  const head = complete && items?.[0]?.id;
+  useLayoutEffect(() => {
+    if (head && onHead && previous === undefined) onHead(head);
+  }, [head, onHead, previous]);
+  const boundary = complete && previous ? previous : null;
+  const found = boundary && items?.some((item) => item.id === boundary);
+  const card = useRef<HTMLLIElement>(null);
+  const stop = alignment?.stop;
+  const canContinue = Boolean(next && alignment && alignment.remaining > 1);
+  useLayoutEffect(() => {
+    if (!stop || news.status === "loading" || news.status === "updating")
+      return;
+    if (!head || previous === null) {
+      stop();
+      return;
+    }
+    if (previous === undefined) return;
+    if (found && card.current) {
+      const element = card.current;
+      // When only a few headlines arrived, leave space above them instead
+      // of filling the bottom of the viewport with older articles.
+      const gap = window.innerHeight - element.getBoundingClientRect().bottom;
+      if (gap > 0 && element.parentElement)
+        element.parentElement.style.paddingTop = `${gap}px`;
+      element.scrollIntoView({ block: "end", behavior: "instant" });
+      stop();
+    } else if (!canContinue) stop();
+  }, [stop, news.status, head, previous, canContinue, found]);
 
   return (
     <>
@@ -308,16 +402,16 @@ function NewsView({
         </p>
       )}
       {!after && items?.length === 0 && <p>表示できる記事はありません。</p>}
-      <ul
-        ref={list}
-        className="headlines"
-        data-list-complete={ready && !next ? true : undefined}
-        data-list-partial={
-          !ready || news.value?.unavailable.length ? true : undefined
-        }
-      >
+      <ul className="headlines">
         {items?.map((item) => (
-          <li key={item.id} data-article={item.id}>
+          <li
+            key={item.id}
+            ref={item.id === boundary ? card : undefined}
+            data-article={item.id}
+          >
+            {item.id === boundary && (
+              <div className="list-boundary">ここから前回の一覧</div>
+            )}
             <button type="button" onClick={() => open(item)}>
               <HeadlineThumbnail
                 key={item.thumbnailUrl}
@@ -332,17 +426,17 @@ function NewsView({
               </span>
             </button>
             <Metadata item={item} />
-            {item.id === previous && (
-              <div id="previous-position" tabIndex={-1}>
-                前回ここまで
-              </div>
-            )}
           </li>
         ))}
       </ul>
       {next && (
         <NextNewsPage
-          seek={Boolean(loadNext)}
+          alignment={
+            alignment && canContinue && head && boundary && !found
+              ? { remaining: alignment.remaining - 1, stop: alignment.stop }
+              : undefined
+          }
+          previous={found ? null : boundary}
           key={next}
           after={next}
           open={open}
@@ -354,7 +448,19 @@ function NewsView({
 }
 
 function App() {
-  const [previous] = useState(readPosition);
+  const alignment = useInitialAlignment();
+  // undefined until the first complete, non-empty list in this document.
+  const [previous, setPrevious] = useState<string | null>();
+  function rememberHead(id: string) {
+    const key = "basketball-news:list-head";
+    try {
+      const saved = localStorage.getItem(key);
+      localStorage.setItem(key, id);
+      setPrevious(saved === id ? null : saved);
+    } catch {
+      setPrevious(null);
+    }
+  }
   const canTranslate = useTranslationAvailable();
   const [showOriginal, setShowOriginal] = useState(false);
   const [article, setArticle] = useState<Headline | undefined>(
@@ -368,6 +474,7 @@ function App() {
   }, []);
 
   function openArticle(item: Headline) {
+    alignment?.stop();
     history.pushState({ basketballArticle: item }, "");
     setArticle(item);
   }
@@ -384,18 +491,21 @@ function App() {
               onToggle={() => setShowOriginal((original) => !original)}
             />
           )}
-          <ListPosition previous={previous}>
-            <NewsView
-              open={openArticle}
-              translate={canTranslate && !showOriginal}
-            />
-          </ListPosition>
+
+          <NewsView
+            onHead={rememberHead}
+            alignment={alignment}
+            previous={previous}
+            open={openArticle}
+            translate={canTranslate && !showOriginal}
+          />
         </>
       )}
     </main>
   );
 }
 
+history.scrollRestoration = "manual";
 const root = document.getElementById("root");
 if (root)
   createRoot(root).render(
