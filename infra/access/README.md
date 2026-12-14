@@ -8,12 +8,12 @@
 2. 下記の Google IdP の種類、有効性、Test 成功、対象アプリで唯一許可された ID を毎回確認する。アプリとポリシーの ID・名称、優先順位、セッション、有効範囲を独立してレビューし、承認済みの期待値として保持する。現状を無条件にコピーしない。
 3. GitHub の Settings → Environments で **cloudflare-access-read** を用意。Selected branches and tags で branch の main だけを許可し、タグ・PR は許可しない。main 自体を保護し、承認者を設定して自己承認を禁止。保護できない場合は登録・実行しない。リポジトリ共通や組織共通の Secret に置かない。#17 の cloudflare-builds-read / CLOUDFLARE_BUILDS_READ_TOKEN と分離する。
 
-| Environment の種類 | 名前 | 登録内容 |
-| --- | --- | --- |
-| Variable | ACCESS_ACCOUNT_ID | 対象の32桁の小文字16進 ID |
-| Secret | ACCESS_EXPECTED_JSON | 見本と同じキーだけを持つ非公開 JSON。アプリ・再利用ポリシー・Google IdP は UUID。auto_redirect は真偽値、precedence は非負整数、session_duration は API 表記の文字列 |
-| Secret | ACCESS_OWNER_EMAIL | 許可する本人のアドレス1件。完全一致 |
-| Secret | CLOUDFLARE_ACCESS_READ_TOKEN | この用途だけに発行。Account → Access: Apps and Policies → Read、Include → 対象アカウント1件のみ。有効期限を設定。Write、IdP 設定、Workers、広範な Zero Trust 権限は付けない |
+| Environment の種類 | 名前                         | 登録内容                                                                                                                                                                    |
+| ------------------ | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Variable           | ACCESS_ACCOUNT_ID            | 対象の32桁の小文字16進 ID                                                                                                                                                   |
+| Secret             | ACCESS_EXPECTED_JSON         | 見本と同じキーだけを持つ非公開 JSON。アプリ・再利用ポリシー・Google IdP は UUID。auto_redirect は真偽値、precedence は非負整数、session_duration は API 表記の文字列        |
+| Secret             | ACCESS_OWNER_EMAIL           | 許可する本人のアドレス1件。完全一致                                                                                                                                         |
+| Secret             | CLOUDFLARE_ACCESS_READ_TOKEN | この用途だけに発行。Account → Access: Apps and Policies → Read、Include → 対象アカウント1件のみ。有効期限を設定。Write、IdP 設定、Workers、広範な Zero Trust 権限は付けない |
 
 hostname はスキーム・ポートなしの小文字、path はルートなら /、他は /news のような単純なパス。Worker 全体なら worker_id を指定し path は /。公開 URI だけの構成では worker_id を null とする。Worker のみでホストの裏付けが返らない場合、複数の宛先、ワイルドカード等は停止する。メール、実値 JSON、トークンをファイル、コマンド引数、PR、ログに書かない。
 
