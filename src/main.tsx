@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { loadCached } from "./cache";
-import { ListPosition, readPosition, useListPosition } from "./list-position";
 import {
   ARTICLE_TTL,
   type Article,
@@ -22,12 +21,13 @@ function useResource<T>(
   ttl: number,
   canCache?: (value: T) => boolean,
   decode?: (value: T) => T,
+  refreshOnMount = false,
 ) {
   const [value, setValue] = useState<T>();
   const [status, setStatus] = useState<
     "loading" | "updating" | "ready" | "error" | "source-only"
   >("loading");
-  const [attempt, setAttempt] = useState(0);
+  const [attempt, setAttempt] = useState(refreshOnMount ? 1 : 0);
 
   useEffect(() => {
     let active = true;
@@ -243,12 +243,12 @@ function ArticleView({ item }: { item: Headline }) {
 const isComplete = (news: News) => news.unavailable.length === 0;
 
 function NextNewsPage({
-  seek,
+  previous,
   after,
   open,
   translate,
 }: {
-  seek: boolean;
+  previous: string | null;
   after: string;
   open: (item: Headline) => void;
   translate: boolean;
@@ -256,7 +256,6 @@ function NextNewsPage({
   const marker = useRef<HTMLDivElement>(null);
   const [load, setLoad] = useState(false);
   useEffect(() => {
-    if (seek) setLoad(true);
     const element = marker.current;
     if (!element) return;
     const observer = new IntersectionObserver(
@@ -270,19 +269,28 @@ function NextNewsPage({
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [seek]);
-  return load || seek ? (
-    <NewsView after={after} open={open} translate={translate} />
+  }, []);
+  return load ? (
+    <NewsView
+      previous={previous}
+      after={after}
+      open={open}
+      translate={translate}
+    />
   ) : (
     <div ref={marker} className="news-page-marker" aria-hidden="true" />
   );
 }
 
 function NewsView({
+  previous,
+  onHead,
   after,
   open,
   translate,
 }: {
+  previous: string | null | undefined;
+  onHead?: (id: string) => void;
   after?: string;
   open: (item: Headline) => void;
   translate: boolean;
@@ -290,11 +298,22 @@ function NewsView({
   const url = after
     ? `/api/news?after=${encodeURIComponent(after)}`
     : "/api/news";
-  const news = useResource<News>(url, NEWS_TTL, isComplete);
+  const news = useResource<News>(
+    url,
+    NEWS_TTL,
+    isComplete,
+    undefined,
+    !after && previous === undefined,
+  );
   const next = news.value?.nextCursor;
   const items = news.value?.items;
-  const ready = news.status === "ready";
-  const { list, previous, loadNext } = useListPosition(items, ready, !next);
+  const complete =
+    news.status === "ready" && news.value && isComplete(news.value);
+  const head = complete && items?.[0]?.id;
+  useEffect(() => {
+    if (head && onHead && previous === undefined) onHead(head);
+  }, [head, onHead, previous]);
+  const boundary = complete && previous ? previous : null;
 
   return (
     <>
@@ -308,16 +327,12 @@ function NewsView({
         </p>
       )}
       {!after && items?.length === 0 && <p>表示できる記事はありません。</p>}
-      <ul
-        ref={list}
-        className="headlines"
-        data-list-complete={ready && !next ? true : undefined}
-        data-list-partial={
-          !ready || news.value?.unavailable.length ? true : undefined
-        }
-      >
+      <ul className="headlines">
         {items?.map((item) => (
           <li key={item.id} data-article={item.id}>
+            {item.id === boundary && (
+              <div className="list-boundary">ここから前回の一覧</div>
+            )}
             <button type="button" onClick={() => open(item)}>
               <HeadlineThumbnail
                 key={item.thumbnailUrl}
@@ -332,17 +347,14 @@ function NewsView({
               </span>
             </button>
             <Metadata item={item} />
-            {item.id === previous && (
-              <div id="previous-position" tabIndex={-1}>
-                前回ここまで
-              </div>
-            )}
           </li>
         ))}
       </ul>
       {next && (
         <NextNewsPage
-          seek={Boolean(loadNext)}
+          previous={
+            items?.some((item) => item.id === boundary) ? null : boundary
+          }
           key={next}
           after={next}
           open={open}
@@ -354,7 +366,18 @@ function NewsView({
 }
 
 function App() {
-  const [previous] = useState(readPosition);
+  // undefined until the first complete, non-empty list in this document.
+  const [previous, setPrevious] = useState<string | null>();
+  function rememberHead(id: string) {
+    const key = "basketball-news:list-head";
+    try {
+      const saved = localStorage.getItem(key);
+      localStorage.setItem(key, id);
+      setPrevious(saved === id ? null : saved);
+    } catch {
+      setPrevious(null);
+    }
+  }
   const canTranslate = useTranslationAvailable();
   const [showOriginal, setShowOriginal] = useState(false);
   const [article, setArticle] = useState<Headline | undefined>(
@@ -384,12 +407,13 @@ function App() {
               onToggle={() => setShowOriginal((original) => !original)}
             />
           )}
-          <ListPosition previous={previous}>
-            <NewsView
-              open={openArticle}
-              translate={canTranslate && !showOriginal}
-            />
-          </ListPosition>
+
+          <NewsView
+            onHead={rememberHead}
+            previous={previous}
+            open={openArticle}
+            translate={canTranslate && !showOriginal}
+          />
         </>
       )}
     </main>

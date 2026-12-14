@@ -102,18 +102,20 @@ footer {
   height: 1px;
 }
 
-#previous-position {
+.list-boundary {
   display: flex;
   align-items: center;
   gap: 0.6rem;
   color: #254f91;
   font-size: 0.875rem;
   font-weight: 700;
-  margin-top: 0.75rem;
-  scroll-margin-bottom: 0.5rem;
+  margin-bottom: 0.75rem;
+  padding: 0.5rem;
+  background: #e1ecff;
+  border-radius: 0.4rem;
 }
-#previous-position::before,
-#previous-position::after {
+.list-boundary::before,
+.list-boundary::after {
   content: "";
   flex: 1;
   height: 2px;
