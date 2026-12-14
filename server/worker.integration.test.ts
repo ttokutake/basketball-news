@@ -75,6 +75,54 @@ test("serves hosted RSS headlines and their article content", async () => {
   }
 });
 
+test.each([false, true])(
+  "names the affected league for a publisher with two feeds (NBA also fails: %s)",
+  async (nbaAlsoFails) => {
+    const kingNbaFeed = "https://basketballking.jp/news/world/nba/feed";
+    const countBLeagueFeed = "https://basket-count.com/category/b-league/feed";
+    const countNbaFeed = "https://basket-count.com/category/nba-nba/feed";
+    const kingArticle = "https://basketballking.jp/news/fixture";
+    const countArticle = "https://basket-count.com/article/detail/123";
+    const available = new Map([
+      [countBLeagueFeed, countArticle],
+      [countNbaFeed, countArticle],
+    ]);
+    if (!nbaAlsoFails) available.set(kingNbaFeed, kingArticle);
+    const upstream = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) => {
+        const article = available.get(String(url));
+        if (!article) return new Response(null, { status: 503 });
+        const xml = `<rss><channel><item><title>Fixture</title><link>${article}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate></item></channel></rss>`;
+        return new Response(xml, {
+          headers: { "content-type": "application/rss+xml" },
+        });
+      });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await worker.fetch(
+        new Request("https://app.example/api/news"),
+        { DEMO_MODE: "false" },
+      );
+      expect(result.status).toBe(200);
+      const { items, unavailable } = await result.json();
+      expect(items.map((item: { url: string }) => item.url).sort()).toEqual(
+        nbaAlsoFails ? [countArticle] : [kingArticle, countArticle].sort(),
+      );
+      expect(unavailable).toEqual([
+        "バスケットボールキング（Bリーグ）",
+        ...(nbaAlsoFails ? ["バスケットボールキング（NBA）"] : []),
+        "CBS Sports",
+        "NBA SWEETDAYS",
+      ]);
+      expect(upstream).toHaveBeenCalledTimes(6);
+    } finally {
+      upstream.mockRestore();
+      warn.mockRestore();
+    }
+  },
+);
+
 test("does not follow feed redirects in the Worker", async () => {
   const upstream = vi
     .spyOn(globalThis, "fetch")
