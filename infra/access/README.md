@@ -1,6 +1,6 @@
 # Cloudflare Access の読み取り照合
 
-**初回の本番スコープ確認済み。基準値との11項目比較は別途必要。** [空の形式見本](expected.example.json)は実測値を含まない。実値は管理者が非公開で決める。対象はアカウント配下の専用 self_hosted アプリと、それだけが使用する再利用可能なポリシー各1件。設定変更・同期・永続化は行わない。現在の構成が合わなければ照合を止め、実装の対応範囲を再検討する。照合のために保護を緩めない。
+**本番で11項目の基準値比較が成功済み。** [初回の比較結果](https://github.com/ttokutake/basketball-news/actions/runs/49552922034)は設定値の照合で、実際のGoogleログインや定期実行の確認ではない。 [空の形式見本](expected.example.json)は実測値を含まない。実値は管理者が非公開で決める。対象はアカウント配下の専用 self_hosted アプリと、それだけが使用する再利用可能なポリシー各1件。設定変更・同期・永続化は行わない。現在の構成が合わなければ照合を止め、実装の対応範囲を再検討する。照合のために保護を緩めない。
 
 ## 初回準備と設定変更時の確認
 
@@ -45,13 +45,9 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 - 終了1の **STOP** は未確認。scope モードのコードは停止段階を示し、原因を断定しない。`INPUT` は入力、`API` は各 GET の通信・応答形式、`INVENTORY` は一覧の完全性、`TARGET` は対象の特定・経路・関連付け、`WORKER_HOST` は Worker のホスト確認に必要な上位フィールドが両方欠落。最終照合の `POLICY_*` は不一致または項目不足の分類だけを返す。`POLICY_SHAPE` は比較形式、`POLICY_APP` はアプリ、`POLICY_IDP` は IdP 参照、`POLICY_SESSION` はリダイレクトとセッション、`POLICY_OPTIONS` はバイパス等、`POLICY_BINDING` と `POLICY_BINDING_FIELDS` は紐付けとその整合性、`POLICY_DECISION` は判定の種類、`POLICY_REUSE` は再利用・利用件数、`POLICY_INCLUDE` は許可対象、`POLICY_FILTERS_REQUIRE_<状態>_EXCLUDE_<状態>` は必須・除外規則それぞれの形式を指す。状態は `EMPTY`（空配列）、`MISSING`（項目なし）、`NULL`（null）、`TYPE`（想定外の型）、`NONEMPTY`（規則あり）、`MATCH`（Require が期待するログイン方法1件のみ）。Require が `MATCH` かつ Exclude が `EMPTY` の場合だけ照合を続ける。返却が不正な場合は `POLICY_CHECK` で停止する。
 - compare モードの inputs は入力、scope は一覧の件数・ページ情報不足、複数ページ、同一ホスト、他 Worker や不明なアプリなど。drift or incomplete fields は差分または必要項目不足。invalid input or API failure は JSON 不正、403、429、タイムアウト、API エラー等。値や応答本文は表示しない。権限やレスポンス仕様を非公開で点検し、不明なら停止を維持する。別トークンへの切替や自動修正は行わない。
 
-## 初回の基準値候補を非公開で確認
+## 基準値を変更するとき
 
-1. 基準にする11項目をダッシュボードで確認し、意図した値を空の形式見本から手元で作る。手入力を減らす場合は、同じ scope 確認を通った値を**候補**として受け取れる。候補を無条件に基準にしない。
-2. 受け取る場合は、GitHubの所有者として認証済みの自分だけのPCで、レビュー済みの保護 main を指定したSHAでチェックアウトして `node infra/access/receive-candidate.mjs <SHA> --reviewed-scope` を実行する。Node 26 と GitHub CLI が必要。ダッシュボードで対象とポリシーを確認済みの場合だけ指定する。
-3. 受信時だけ生成した非公開鍵はメモリに置く。対象リポジトリ・所有者・保護 main・SHA・実行IDを確認し、1日で失効する暗号文だけを受け取る。復号した `review.json` をPC上だけで開き、ダッシュボードの設定と照らし合わせる。公開ログ・PR・共有ファイル・チャットに転記しない。
-4. 11項目が意図どおりと所有者が確認した後だけ、同じ `cloudflare-access-read` Environment の Secret `ACCESS_EXPECTED_JSON` に登録する。手元のファイルを GitHub CLI の標準入力に渡す場合は `gh secret set ACCESS_EXPECTED_JSON --env cloudflare-access-read --repo ttokutake/basketball-news` を使い、値をコマンド引数に含めない。暗号化候補の処理は自動登録しない。登録後は手元の確認ファイルを削除する。
-5. 通常の `compare` を保護 main で実行する。候補の取得や scope 成功だけを比較成功とみなさない。初回比較が済んだら候補取得経路を削除し、既存の呼び出し・資格情報を増やさない。
+設定変更が意図したものだと所有者がダッシュボードで確認した後、[形式見本](expected.example.json)と同じ11項目を手元だけで記録し、既存の `cloudflare-access-read` Environment Secret `ACCESS_EXPECTED_JSON` を更新する。JSON・メール・トークンはチャット、PR、ログ、コマンド引数に転記しない。登録後に保護 main で `compare` を手動起動し、ローカルの確認ファイルを削除する。照合に失敗したからといって現状を無条件に基準にしない。
 
 ## Google OAuth の手動設定手順
 
