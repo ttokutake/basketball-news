@@ -5,3 +5,5 @@
 !README.md
 !expected.example.json
 !worker.mjs
+!plan.mjs
+!policy.json

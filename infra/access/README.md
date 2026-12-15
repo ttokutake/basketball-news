@@ -63,3 +63,21 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 2. Cloudflare Zero Trust → Settings → Team name and domain で実際のチームドメインを確認。Google Auth Platform → Clients → Create client → Web application で Authorized JavaScript origins に `https://<your-team-name>.cloudflareaccess.com`、Authorized redirect URIs に `https://<your-team-name>.cloudflareaccess.com/cdn-cgi/access/callback` を登録。プレースホルダーを実チーム名に置換し、公式画面と末尾まで一致させる。
 3. Google 発行の Client ID と Client secret を管理者が Cloudflare Zero Trust の Identity providers → Google の承認済み専用設定に直接入力。既存共有 IdP は上書きしない。既存の秘密値を表示・取得せず、GitHub、チャット、ログ、画像には転記しない。
 4. アプリを変更する前に IdP の Test を実施。本人認証と返るメールを非公開で確認し、許可 IdP と専用ポリシーを再点検。承認済みの検証時は別セッションで未認証の遮断、本人の成功、許可外のテスト利用者の拒否を順に確認する。検証できない項目は未確認とし、失敗時は元の管理経路を維持して中止する。
+
+## ポリシーの変更計画（書き込みなし）
+
+[policy.json](policy.json) には公開可能な制約だけを置く。変更対象のアカウント・アプリ・Worker・ポリシー・本人のメール・Google IdP はこのファイルから指定できない。本人のみを許可し、確認した Google IdP を必須にし、除外規則を増やさない。既存の11項目と Worker の証明は毎回必要。Google OAuth の手順は上記のまま。
+
+- 初回は保護された最新 main で **Access policy plan (read only)** を手動実行する。既存の読み取り用 Environment だけを使い、新しいトークンは不要。既存の毎朝の照合とは別の処理。
+- 初期値 `preserve` は「ポリシー固有のセッション期限を変えない」。現状を自動採用せず、当該期限の一致も主張しない。アプリの期限とは[別の設定](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/)。期限が明示されていない場合、アプリから継承した値と決めつけて書き込まない。
+- 計画できる変更は明示的なポリシー期限を `24h` または `12h` に固定・短縮することだけ。今の設定を短くする提案ではない。形式は Biome の整形結果に限定し、重複キーも拒否する。実値は書かない。通常の CI は `node infra/access/plan.mjs --check` と既存のテストを資格情報なしで実行する。
+- 導入後は本人が同一リポジトリに出した PR の CI 成功時、[workflow_run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) で保護 main のコードだけを実行する。別ジョブで PR head SHA の JSON だけを GitHub API から読み、固定値だけを次に渡す。PR のソース・キャッシュ・成果物は実行しない。変更がなければ Cloudflare の照会を省く。手動起動では main 自体を検査する。最終ジョブで SHA と提案を再確認する。競合・更新時は古い計画を使わず、新しい CI から確認する。
+- `PLAN: NO_CHANGE` は変更なし、`PIN_ONLY` は同値の固定案、`SHORTEN_ONLY` は短縮案。最後の再確認まで成功して初めて有効な計画であり、マージの必須チェックでも反映済みの証明でもない。`STOP` は不一致・対象外・確認失敗。既存の照合に加え、期限不明、MFA 設定、未知のフィールド、追加の制約、紐付け不整合、基準と異なる期限、延長等を拒否する。秘密値・応答本文は出力しない。
+
+### 反映を解禁する前の条件
+
+この段階では **PUT を実装していない**。計画だけを理由に異なる期限を main に取り込まない。[再利用ポリシー更新 API](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/update/) は PUT で、未指定の値が必ず残ることや他の変更と競合した場合の条件付き更新を、この仕様からは保証できない。アプリ全体の更新は対象外。以下を満たすまで読み取りだけを継続する。
+
+1. 本番から隔離した同形の専用ポリシーで、許可された項目だけの同値更新と復元を往復検証する。期限、MFA、承認・分離・理由要求、全フィルター等の保持、競合時の中止、結果不明時の GET 再確認を含む。未確認項目がある間は変更しない。
+2. 本番用は専用 Environment（保護 main 限定、本人の明示承認、管理者バイパス不可）と専用の Access: Policies Write 権限を分離。Builds 等のトークンを流用しない。push、定期実行、PR、再実行では反映せず、本人が指定した最新 SHA の初回だけで計画を再計算し、承認前後の同一性を確認する。
+3. 管理セッションを維持し、変更前の再構成可能な値を非公開・暗号化で保管し復元を事前検証する。変更後の GET、未認証で画面と API が遮断されること、本人の別セッションで Google ログインできることを確認する。失敗時は停止し、対象と変更後の状態が確実に一致する場合だけ別承認で元に戻す。応答不明・部分反映・他者の変更を自動で上書きしない。

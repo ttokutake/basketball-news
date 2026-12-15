@@ -42,7 +42,9 @@ jobs:
       - name: Unit and integration tests with coverage
         run: pnpm test:coverage
       - name: Check Access audit with fixtures only
-        run: node --test infra/access/audit.test.mjs
+        run: |
+          node infra/access/plan.mjs --check
+          node --test infra/access/audit.test.mjs
   e2e:
     runs-on: ubuntu-latest
     steps:
