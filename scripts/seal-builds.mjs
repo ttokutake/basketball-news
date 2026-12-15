@@ -15,7 +15,7 @@ export const context = (sha, id) =>
     JSON.stringify([repo, workflow, "basketball-news", sha, String(id), 1]),
   );
 
-export async function seal(env, request = fetch) {
+export async function seal(env, request = fetch, config) {
   const {
     GITHUB_SHA: sha,
     GITHUB_RUN_ID: id,
@@ -49,7 +49,7 @@ export async function seal(env, request = fetch) {
       CLOUDFLARE_BUILDS_READ_TOKEN: token,
     },
     request,
-    undefined,
+    config,
     (value) => {
       selected = value;
     },

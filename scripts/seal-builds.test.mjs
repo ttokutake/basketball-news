@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 import { openSelection, verifyRun } from "./receive-builds.mjs";
-import { seal, workflow } from "./seal-builds.mjs";
+import { seal as runSeal, workflow } from "./seal-builds.mjs";
+
+const seal = (input, request) =>
+  runSeal(input, request, {
+    repository: "ttokutake/basketball-news",
+    expected: null,
+  });
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 3072,
@@ -82,6 +88,11 @@ test("only the nine selected values round-trip in the original run", async () =>
   assert.throws(() => openSelection(bytes, privateKey, "other", id));
   bytes[400] ^= 1;
   assert.throws(() => openSelection(bytes, privateKey, sha, id));
+});
+test("registered baseline blocks private export before GET", async () => {
+  const { request, calls } = mock();
+  await assert.rejects(runSeal(env, request));
+  assert.equal(calls.length, 0);
 });
 test("failed validation produces no envelope", async () => {
   const { request, calls } = mock();
