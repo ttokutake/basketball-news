@@ -82,36 +82,59 @@ function unrelated(app, e) {
   );
 }
 
-function matches(app, policy, e, email, env) {
+function invalidPolicyShape(e) {
+  if (!text(e.google_idp_id, uuid)) return "POLICY_IDP";
+  if (
+    typeof e.auto_redirect !== "boolean" ||
+    !text(e.session_duration, /^(?:\d+(?:ms|s|m|h))+$/)
+  )
+    return "POLICY_SESSION";
+  if (!Number.isSafeInteger(e.precedence) || e.precedence < 0)
+    return "POLICY_BINDING";
+  return "POLICY_SHAPE";
+}
+
+function mismatch(app, policy, e, email, env) {
   const binding = one(app.policies);
-  return (
-    app.id === e.application_id &&
-    app.name === e.app_name &&
-    app.type === "self_hosted" &&
-    target(app, e, env) &&
-    equal(app.allowed_idps, [e.google_idp_id]) &&
-    app.auto_redirect_to_identity === e.auto_redirect &&
-    app.session_duration === e.session_duration &&
-    (app.options_preflight_bypass === undefined ||
-      app.options_preflight_bypass === false) &&
-    [binding, policy].every((p) =>
+  if (
+    app.id !== e.application_id ||
+    app.name !== e.app_name ||
+    app.type !== "self_hosted" ||
+    !target(app, e, env)
+  )
+    return "POLICY_APP";
+  if (!equal(app.allowed_idps, [e.google_idp_id])) return "POLICY_IDP";
+  if (
+    app.auto_redirect_to_identity !== e.auto_redirect ||
+    app.session_duration !== e.session_duration
+  )
+    return "POLICY_SESSION";
+  if (
+    (app.options_preflight_bypass !== undefined &&
+      app.options_preflight_bypass !== false) ||
+    ![binding, policy].every((p) =>
       [
         "approval_required",
         "isolation_required",
         "purpose_justification_required",
       ].every((key) => p?.[key] === undefined || p[key] === false),
-    ) &&
-    binding?.id === e.policy_id &&
-    binding.precedence === e.precedence &&
-    policy.id === e.policy_id &&
-    policy.name === e.policy_name &&
-    policy.decision === "allow" &&
-    policy.reusable === true &&
-    policy.app_count === 1 &&
-    equal(policy.include, [{ email: { email } }]) &&
-    equal(policy.require, []) &&
-    equal(policy.exclude, []) &&
-    [
+    )
+  )
+    return "POLICY_OPTIONS";
+  if (
+    binding?.id !== e.policy_id ||
+    binding.precedence !== e.precedence ||
+    policy.id !== e.policy_id ||
+    policy.name !== e.policy_name
+  )
+    return "POLICY_BINDING";
+  if (policy.decision !== "allow") return "POLICY_DECISION";
+  if (policy.reusable !== true || policy.app_count !== 1) return "POLICY_REUSE";
+  if (!equal(policy.include, [{ email: { email } }])) return "POLICY_INCLUDE";
+  if (!equal(policy.require, []) || !equal(policy.exclude, []))
+    return "POLICY_FILTERS";
+  if (
+    ![
       "decision",
       "name",
       "include",
@@ -120,7 +143,9 @@ function matches(app, policy, e, email, env) {
       "reusable",
       "app_count",
     ].every((k) => !(k in binding) || equal(binding[k], policy[k]))
-  );
+  )
+    return "POLICY_BINDING_FIELDS";
+  return null;
 }
 
 export async function audit(env, request = fetch) {
@@ -233,12 +258,14 @@ export async function audit(env, request = fetch) {
     const { result: policy } = await get(`policies/${e.policy_id}`);
     stage = "POLICY_CHECK";
     if (initial) e.policy_name = policy.name;
-    if (
-      !valid(e) ||
-      !matches(app, policy, e, email, env) ||
-      !matches(listed, policy, e, email, env)
-    )
+    const reason = !valid(e)
+      ? invalidPolicyShape(e)
+      : (mismatch(app, policy, e, email, env) ??
+        mismatch(listed, policy, e, email, env));
+    if (reason) {
+      stage = reason;
       return stop("STOP: drift or incomplete fields");
+    }
     return initial
       ? "SCOPE OK: 1 app, 1 IdP reference, 1 policy, 1 email; baseline not compared"
       : "MATCH: checked fields only";

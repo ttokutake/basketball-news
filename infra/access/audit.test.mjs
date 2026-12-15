@@ -403,7 +403,7 @@ test("scope reports only fixed stages and stops at the same GET", async () => {
       },
     ],
     [
-      "POLICY_CHECK",
+      "POLICY_DECISION",
       3,
       (f) => {
         f.policy.decision = "deny";
@@ -415,6 +415,59 @@ test("scope reports only fixed stages and stops at the same GET", async () => {
     change?.(f);
     assert.equal(await f.run(transform), `STOP: ${code}`);
     assert.equal(f.calls.length, count);
+  }
+});
+
+test("scope reports fixed final-check reasons without resolved values", async () => {
+  const cases = [
+    [
+      "POLICY_SESSION",
+      (f) => {
+        delete f.app.session_duration;
+      },
+    ],
+    [
+      "POLICY_IDP",
+      (f) => {
+        f.app.allowed_idps.push(id(4));
+      },
+    ],
+    [
+      "POLICY_OPTIONS",
+      (f) => {
+        f.policy.approval_required = true;
+      },
+    ],
+    [
+      "POLICY_REUSE",
+      (f) => {
+        delete f.policy.app_count;
+      },
+    ],
+    [
+      "POLICY_INCLUDE",
+      (f) => {
+        f.policy.include[0].email.email = "hidden@example.org";
+      },
+    ],
+    [
+      "POLICY_FILTERS",
+      (f) => {
+        delete f.policy.require;
+      },
+    ],
+    [
+      "POLICY_BINDING_FIELDS",
+      (f) => {
+        f.app.policies[0].include = [];
+      },
+    ],
+  ];
+  for (const [code, change] of cases) {
+    const f = scope();
+    change(f);
+    assert.equal(await f.run(), `STOP: ${code}`);
+    assert.equal(f.calls.length, 3);
   }
 });
 
