@@ -239,7 +239,7 @@ for (const mode of [
   });
 }
 
-import { inspect } from "./inspect-workers-builds.mjs";
+import { inspect, verifyWorker } from "./inspect-workers-builds.mjs";
 
 const initial = { ...config, expected: null };
 const readEnv = { ...env, CLOUDFLARE_BUILDS_READ_TOKEN: "read-only" };
@@ -582,4 +582,24 @@ test("private review produces only the allowed declaration, without logging or o
   const result = JSON.parse(readFileSync(candidate, "utf8"));
   assert.ok(validDeclaration(result));
   assert.deepEqual(result, { ...config, expected });
+});
+
+test("mask only a unique identity from a complete scoped GET", async () => {
+  const row = { id: "basketball-news", tag };
+  for (const [rows, wanted] of [
+    [[row], tag],
+    [[], undefined],
+    [[row, row], undefined],
+    [[{ ...row, id: "other" }], undefined],
+  ]) {
+    assert.equal(
+      await verifyWorker(readEnv, (url, opts) => {
+        assert.equal(opts.method, "GET");
+        assert.equal(opts.redirect, "error");
+        assert.ok(url.endsWith("/workers/scripts"));
+        return Response.json({ success: true, errors: [], result: rows });
+      }),
+      wanted,
+    );
+  }
 });
