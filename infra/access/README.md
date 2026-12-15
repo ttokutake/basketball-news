@@ -74,6 +74,8 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 - 導入後は本人が同一リポジトリに出した PR の CI 成功時、[workflow_run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) で保護 main のコードだけを実行する。別ジョブで PR head SHA の JSON だけを GitHub API から読み、固定値だけを次に渡す。PR のソース・キャッシュ・成果物は実行しない。変更がなければ Cloudflare の照会を省く。手動起動では main 自体を検査する。最終ジョブで SHA と提案を再確認する。競合・更新時は古い計画を使わず、新しい CI から確認する。
 - `PLAN: NO_CHANGE` は変更なし、`PIN_ONLY` は同値の固定案、`SHORTEN_ONLY` は短縮案。最後の再確認まで成功して初めて有効な計画であり、マージの必須チェックでも反映済みの証明でもない。`STOP` は不一致・対象外・確認失敗。既存の照合に加え、期限不明、MFA 設定、未知のフィールド、追加の制約、紐付け不整合、基準と異なる期限、延長等を拒否する。秘密値・応答本文は出力しない。
 
+`UNKNOWN_FIELDS` の診断は、[GET 仕様](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/)にある追加の2項目だけを固定分類として出す。返却された所有アカウントは `OWNER_ACCOUNT_[MATCH|DIFFERENT|UNRECOGNIZED_SHAPE]`、他アカウントの WARP 認証にも関わる解決先設定は `POLICY_RESOLUTION_ACCOUNT_[EMPTY|MATCH|DIFFERENT|UNRECOGNIZED_SHAPE]`。その他のキーはトップレベルの個数のみ（`OTHER_TOP_LEVEL_FIELDS_<N>`）。同一や空でも保全可能とはみなさず、いずれも `STOP` のまま。数だけでは解消できない場合は、公式仕様の候補名を追加の固定分類として検証するか、管理者が非公開で該当フィールドだけを調べる。未知のキーや内容を公開 Actions ログへ出さず、調査完了までは反映を解禁しない。
+
 ### 反映を解禁する前の条件
 
 この段階では **PUT を実装していない**。計画だけを理由に異なる期限を main に取り込まない。[再利用ポリシー更新 API](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/update/) は PUT で、未指定の値が必ず残ることや他の変更と競合した場合の条件付き更新を、この仕様からは保証できない。アプリ全体の更新は対象外。以下を満たすまで読み取りだけを継続する。
