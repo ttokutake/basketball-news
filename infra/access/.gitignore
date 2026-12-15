@@ -7,3 +7,5 @@
 !worker.mjs
 !plan.mjs
 !policy.json
+!schema-receipt.mjs
+!receive-schema.mjs
