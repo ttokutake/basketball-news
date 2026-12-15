@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { audit } from "./audit.mjs";
+import { intent, plan, select } from "./plan.mjs";
 import { lookup, verified } from "./worker.mjs";
 
 const id = (n) => `00000000-0000-4000-8000-00000000000${n}`;
@@ -643,4 +645,302 @@ test("disabled, unexpected or unavailable Worker cannot issue proof", async () =
     ].map((url) => ({ subdomain: { enabled: true, url } })),
   ])
     await assert.rejects(proof({ ...metadata, ...change }));
+});
+
+const base = readFileSync(new URL("./policy.json", import.meta.url), "utf8")
+  .replaceAll("\r\n", "\n")
+  .replace(/"session_duration": "[^"]+"/, '"session_duration": "preserve"');
+test("only the canonical owner-only policy and finite duration verbs parse", () => {
+  assert.equal(intent(base), "preserve");
+  assert.equal(intent(base.replace("preserve", "12h")), "12h");
+  for (const candidate of [
+    base.replace("allow", "bypass"),
+    base.replace("owner-only", "everyone"),
+    base.replace("reviewed-single-worker", "other"),
+    base.replace("reviewed-google-idp", "any"),
+    base.replace('"exclude": []', '"exclude": [], "exclude": []'),
+    base.replace('"preserve"', '"24h", "__proto__": {}'),
+    base.replace("preserve", "36h"),
+    base.replace("preserve", "24h\\nother"),
+    "{}",
+    "not json",
+    "x".repeat(513),
+  ])
+    assert.throws(() => intent(candidate));
+});
+
+async function candidate(edit = () => {}) {
+  const sha = "e".repeat(40);
+  const repo = { id: 1488747351, default_branch: "main" };
+  const user = { id: 8026028 };
+  const env = {
+    ...runContext,
+    GITHUB_REPOSITORY: "ttokutake/basketball-news",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_ACTOR: "ttokutake",
+    GITHUB_ACTOR_ID: "8026028",
+    GITHUB_TRIGGERING_ACTOR: "ttokutake",
+    GITHUB_EVENT_NAME: "workflow_run",
+    GH_TOKEN: "fake",
+  };
+  const run = {
+    event: "pull_request",
+    path: ".github/workflows/ci.yml",
+    run_attempt: 1,
+    conclusion: "success",
+    actor: user,
+    head_repository: repo,
+    head_sha: sha,
+    pull_requests: [{ number: 12 }],
+  };
+  const pr = {
+    state: "open",
+    number: 12,
+    user,
+    head: { repo, sha },
+    base: { repo, ref: "main", sha: env.GITHUB_SHA },
+  };
+  const path = "infra/access/policy.json";
+  const proposed = base.replace("preserve", "24h");
+  const file = {
+    type: "file",
+    path,
+    encoding: "base64",
+    size: proposed.length,
+    content: Buffer.from(proposed).toString("base64"),
+  };
+  const main = { sha: env.GITHUB_SHA };
+  edit({ env, run, pr, file, main });
+  const urls = ["commits/main", "pulls/12", `contents/${path}?ref=${sha}`];
+  let i = 0;
+  return select(
+    env,
+    { repository: repo, workflow_run: run },
+    base,
+    async (url, options) => {
+      assert.equal(
+        url,
+        `https://api.github.com/repos/ttokutake/basketball-news/${urls[i]}`,
+      );
+      assert.equal(options.method, "GET");
+      assert.equal(options.redirect, "error");
+      return { status: 200, json: () => [main, pr, file][i++] };
+    },
+  );
+}
+
+test("read a single SHA-pinned file; manual reads main only", async () => {
+  assert.equal(await candidate(), "24h");
+  assert.equal(
+    await candidate(({ env }) => {
+      env.GITHUB_EVENT_NAME = "workflow_dispatch";
+    }),
+    "preserve",
+  );
+  assert.equal(
+    await candidate(({ file }) => {
+      file.size = base.length;
+      file.content = Buffer.from(base).toString("base64");
+    }),
+    "skip",
+  );
+});
+
+test("reject stale, forged, unrelated, oversized and repeated plans", async () => {
+  for (const edit of [
+    ({ env }) => {
+      env.GITHUB_REF_PROTECTED = "false";
+    },
+    ({ env }) => {
+      env.GITHUB_RUN_ATTEMPT = "2";
+    },
+    ({ env }) => {
+      env.GITHUB_TRIGGERING_ACTOR = "other";
+    },
+    ({ main }) => {
+      main.sha = "0".repeat(40);
+    },
+    ({ run }) => {
+      run.head_repository = { id: 1 };
+    },
+    ({ run }) => {
+      run.run_attempt = 2;
+    },
+    ({ run }) => {
+      run.pull_requests = [];
+    },
+    ({ run }) => {
+      run.conclusion = "failure";
+    },
+    ({ run }) => {
+      run.path = "other";
+    },
+    ({ run }) => {
+      run.head_sha = "../main";
+    },
+    ({ pr }) => {
+      pr.head.sha = "f".repeat(40);
+    },
+    ({ pr }) => {
+      pr.base.ref = "other";
+    },
+    ({ pr }) => {
+      pr.head.repo = { id: 1 };
+    },
+    ({ pr }) => {
+      pr.user = { id: 1 };
+    },
+    ({ pr }) => {
+      pr.state = "closed";
+    },
+    ({ file }) => {
+      file.type = "symlink";
+    },
+    ({ file }) => {
+      file.content += "!";
+    },
+    ({ file }) => {
+      file.content = "a".repeat(900);
+    },
+    ({ file }) => {
+      file.size++;
+    },
+  ])
+    await assert.rejects(candidate(edit));
+});
+
+async function preview(
+  edit = () => {},
+  proposal = "24h",
+  current = "preserve",
+) {
+  const f = await bound();
+  f.policy.session_duration = "720h";
+  f.env.ACCESS_MODE = "compare";
+  f.apps[0] = structuredClone(f.app);
+  edit(f);
+  f.env.ACCESS_EXPECTED_JSON = JSON.stringify(f.expected);
+  const responses = [f.apps, f.app, f.policy];
+  const methods = [];
+  const result = await plan(
+    f.env,
+    base.replace("preserve", current),
+    proposal,
+    async (_, options) => {
+      methods.push(options.method);
+      const result = responses.shift();
+      return {
+        status: 200,
+        json: () => ({
+          success: true,
+          errors: [],
+          result,
+          result_info: f.info,
+        }),
+      };
+    },
+  );
+  assert.ok(methods.every((m) => m === "GET"));
+  assert.ok(
+    !result.includes(f.env.ACCESS_OWNER_EMAIL) &&
+      !result.includes(f.expected.policy_id),
+  );
+  if (result.startsWith("PLAN:")) assert.equal(methods.length, 3);
+  return result;
+}
+
+test("no implicit adoption; plan shortens policy only, never application or grant", async () => {
+  assert.equal(await preview(undefined, "preserve"), "PLAN: NO_CHANGE");
+  assert.equal(await preview(), "PLAN: SHORTEN_ONLY");
+  assert.equal(
+    await preview((f) => {
+      f.policy.session_duration = "86400s";
+    }),
+    "PLAN: PIN_ONLY",
+  );
+  assert.equal(
+    await preview((f) => {
+      f.policy.session_duration = "12h";
+    }),
+    "STOP: WIDENING",
+  );
+  assert.equal(await preview(undefined, "12h", "24h"), "STOP: BASE_DRIFT");
+  assert.equal(
+    await preview(
+      (f) => {
+        f.policy.session_duration = "24h";
+      },
+      "preserve",
+      "24h",
+    ),
+    "STOP: REMOVE_CONTROL",
+  );
+});
+
+test("incomplete metadata, app drift and cross-target attempts never produce a plan", async () => {
+  for (const edit of [
+    (f) => {
+      delete f.policy.session_duration;
+    },
+    (f) => {
+      f.policy.session_duration = "0m";
+    },
+    (f) => {
+      f.policy.session_duration = "999h";
+    },
+    (f) => {
+      f.policy.mfa_config = {};
+    },
+    (f) => {
+      f.policy.unreviewed = true;
+    },
+    (f) => {
+      f.policy.connection_rules = {};
+    },
+    (f) => {
+      f.policy.app_count = 2;
+    },
+    (f) => {
+      f.policy.include.push({ everyone: {} });
+    },
+    (f) => {
+      f.policy.require = [];
+    },
+    (f) => {
+      f.policy.approval_groups = [{}];
+    },
+    (f) => {
+      f.app.policies[0].session_duration = "24h";
+    },
+    (f) => {
+      f.app.session_duration = "8h";
+    },
+    (f) => {
+      f.env.ACCESS_MODE = "scope";
+    },
+    (f) => {
+      f.env.GITHUB_SHA = "f".repeat(40);
+    },
+    (f) => {
+      f.env.ACCESS_REVIEWED = "false";
+    },
+    (f) => {
+      f.expected.application_id = id(8);
+    },
+    (f) => {
+      f.expected.hostname = "basketball-news.other.workers.dev";
+    },
+    (f) => {
+      f.expected.policy_id = id(7);
+    },
+    (f) => {
+      f.expected.worker_id = "a".repeat(32);
+    },
+    (f) => {
+      f.info.total_pages = 2;
+    },
+  ])
+    assert.match(await preview(edit), /^STOP:/);
+  assert.match(await preview(undefined, "invented"), /^STOP:/);
 });

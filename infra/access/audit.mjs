@@ -162,7 +162,7 @@ function mismatch(app, policy, e, email, env) {
   return null;
 }
 
-export async function audit(env, request = fetch) {
+export async function audit(env, request = fetch, review) {
   let stage = "INPUT";
   const stop = (legacy) =>
     env?.ACCESS_MODE === "scope" ? `STOP: ${stage}` : legacy;
@@ -280,6 +280,8 @@ export async function audit(env, request = fetch) {
       stage = reason;
       return stop("STOP: drift or incomplete fields");
     }
+    if (!initial && review)
+      return review(policy, [one(listed.policies), one(app.policies)]);
     return initial
       ? "SCOPE OK: 1 app, 1 IdP reference, 1 policy, 1 email; baseline not compared"
       : "MATCH: checked fields only";
