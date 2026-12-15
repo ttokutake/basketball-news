@@ -19,26 +19,43 @@ export function valid(value, type) {
 const failed = { code: 2, message: "STOP: initial read unverified" };
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+const validId = (id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
+
+async function lookupTag(get) {
+  const worker = await get(
+    "workers/scripts-search?name=basketball-news&page=1&per_page=20",
+  );
+  if (
+    worker?.script_name !== "basketball-news" ||
+    (worker.environment_is_default !== undefined &&
+      worker.environment_is_default !== true) ||
+    (worker.service_name !== undefined &&
+      worker.service_name !== "basketball-news") ||
+    !validId(worker.id)
+  )
+    return;
+  return worker.id;
+}
+
 export async function inspect(env, request = fetch, config = declaration) {
   const {
     CLOUDFLARE_ACCOUNT_ID: account,
-    CLOUDFLARE_WORKER_TAG: tag,
+    CLOUDFLARE_WORKER_TAG: supplied = "",
     CLOUDFLARE_BUILDS_READ_TOKEN: token,
   } = env;
   if (
     config?.repository !== "ttokutake/basketball-news" ||
     config.expected !== null ||
     Object.keys(config).length !== 2 ||
-    ![account, tag].every(
-      (id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id),
-    ) ||
+    !validId(account) ||
+    (supplied !== "" && !validId(supplied)) ||
     typeof token !== "string" ||
     !/^\S+$/.test(token)
   )
     return { code: 2, message: "STOP: initial read not run" };
-  try {
+  async function get(path) {
     const response = await request(
-      `https://api.cloudflare.com/client/v4/accounts/${account}/builds/workers/${tag}/triggers`,
+      `https://api.cloudflare.com/client/v4/accounts/${account}/${path}`,
       {
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
@@ -46,7 +63,7 @@ export async function inspect(env, request = fetch, config = declaration) {
         signal: AbortSignal.timeout(20000),
       },
     );
-    if (response.status !== 200) return failed;
+    if (response.status !== 200) return;
     const {
       success,
       errors,
@@ -64,8 +81,17 @@ export async function inspect(env, request = fetch, config = declaration) {
       info.count !== 1 ||
       info.total_count !== 1
     )
-      return failed;
-    const [row] = result;
+      return;
+    return result[0];
+  }
+  let lookingUp = !supplied;
+  const lookupFailed = { code: 2, message: "STOP: worker lookup unverified" };
+  try {
+    const tag = supplied || (await lookupTag(get));
+    if (!tag) return lookupFailed;
+    lookingUp = false;
+    const row = await get(`builds/workers/${tag}/triggers`);
+    if (!row) return failed;
     const repo = row.repo_connection;
     if (
       row.deleted_on != null ||
@@ -85,7 +111,7 @@ export async function inspect(env, request = fetch, config = declaration) {
       message: "GET verified: one target, 8 field types; values not compared",
     };
   } catch {
-    return failed;
+    return lookingUp ? lookupFailed : failed;
   }
 }
 if (import.meta.main) {
