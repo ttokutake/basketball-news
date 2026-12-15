@@ -287,7 +287,7 @@ test("no initial GET for wrong declaration, missing dedicated token or invalid s
     [readEnv, config],
     [readEnv, { ...initial, repository: "other" }],
     [{ ...readEnv, CLOUDFLARE_ACCOUNT_ID: "other" }, initial],
-    [{ ...readEnv, CLOUDFLARE_WORKER_TAG: "" }, initial],
+    [{ ...readEnv, CLOUDFLARE_WORKER_TAG: "invalid" }, initial],
   ]) {
     assert.equal((await inspect(input, () => calls++, target)).code, 2);
   }
@@ -370,4 +370,144 @@ test("initial read stops on ambiguous targets, incomplete data and API errors wi
       message: "STOP: initial read unverified",
     });
   }
+});
+
+function searchResponse() {
+  return {
+    ...initialResponse(),
+    result: [
+      { script_name: "basketball-news", id: tag, environment_is_default: true },
+    ],
+  };
+}
+test("missing tag resolves in memory before the scoped trigger GET", async () => {
+  for (const supplied of ["", undefined]) {
+    const calls = [];
+    const result = await inspect(
+      { ...readEnv, CLOUDFLARE_WORKER_TAG: supplied },
+      (url, options) => {
+        calls.push([
+          url,
+          options.method,
+          options.redirect,
+          options.headers.Authorization,
+          options.body,
+        ]);
+        return Response.json(
+          calls.length === 1 ? searchResponse() : initialResponse(),
+        );
+      },
+      initial,
+    );
+    assert.deepEqual(
+      calls,
+      [
+        "workers/scripts-search?name=basketball-news&page=1&per_page=20",
+        `builds/workers/${tag}/triggers`,
+      ].map((path) => [
+        `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/${path}`,
+        "GET",
+        "error",
+        "Bearer read-only",
+        undefined,
+      ]),
+    );
+    assert.deepEqual(result, {
+      code: 0,
+      message: "GET verified: one target, 8 field types; values not compared",
+    });
+  }
+});
+test("failed or ambiguous Worker searches stop before the trigger request", async () => {
+  const replies = [
+    () => new Response("private", { status: 403 }),
+    () => new Response("private", { status: 429 }),
+    () => new Response("private"),
+    () => {
+      throw new Error("private");
+    },
+    ...[
+      (p) => {
+        p.success = false;
+      },
+      (p) => {
+        p.errors = ["private"];
+      },
+      (p) => {
+        delete p.result_info;
+      },
+      (p) => {
+        p.result_info.total_pages = 2;
+      },
+      (p) => {
+        delete p.result_info.total_count;
+      },
+      (p) => {
+        p.result_info.page = 2;
+      },
+      (p) => {
+        p.result = [];
+      },
+      (p) => {
+        p.result.push(p.result[0]);
+        p.result_info.count = p.result_info.total_count = 2;
+      },
+      (p) => {
+        p.result[0].script_name = "basketball-news-preview";
+      },
+      (p) => {
+        p.result[0].environment_is_default = false;
+      },
+      (p) => {
+        p.result[0].service_name = "other";
+      },
+      (p) => {
+        delete p.result[0].id;
+      },
+      (p) => {
+        p.result[0].id = "../private";
+      },
+    ].map((change) => () => {
+      const p = searchResponse();
+      change(p);
+      return Response.json(p);
+    }),
+  ];
+  for (const reply of replies) {
+    const calls = [];
+    const result = await inspect(
+      { ...readEnv, CLOUDFLARE_WORKER_TAG: "" },
+      (url, options) => {
+        calls.push([new URL(url).pathname, options.method]);
+        return reply();
+      },
+      initial,
+    );
+    assert.deepEqual(calls, [
+      [
+        `/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts-search`,
+        "GET",
+      ],
+    ]);
+    assert.deepEqual(result, {
+      code: 2,
+      message: "STOP: worker lookup unverified",
+    });
+  }
+});
+test("resolved tag must match trigger metadata", async () => {
+  const trigger = initialResponse();
+  trigger.result[0].external_script_id = "c".repeat(32);
+  const replies = [searchResponse(), trigger];
+  assert.equal(
+    (
+      await inspect(
+        { ...readEnv, CLOUDFLARE_WORKER_TAG: "" },
+        () => Response.json(replies.shift()),
+        initial,
+      )
+    ).code,
+    2,
+  );
+  assert.equal(replies.length, 0);
 });
