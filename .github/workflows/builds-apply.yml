@@ -1,0 +1,122 @@
+name: Production Builds plan and apply
+on:
+  push:
+    branches: [main]
+    paths: [workers-builds.json]
+  workflow_dispatch:
+    inputs:
+      verify_credential:
+        description: Check the production credential with a read-only GET
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: production-workers-builds-apply
+  cancel-in-progress: false
+jobs:
+  declaration:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      configured: ${{ steps.inspect.outputs.configured }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: inspect
+        run: |
+          configured=$(jq -r 'if .expected == null then false else true end' workers-builds.json)
+          echo "configured=$configured" >> "$GITHUB_OUTPUT"
+          if [[ "$configured" == false ]]; then echo "No baseline. Live check skipped."; fi
+  plan:
+    needs: declaration
+    if: needs.declaration.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    environment: cloudflare-builds-read
+    outputs:
+      account: ${{ steps.plan.outputs.account }}
+      tag: ${{ steps.plan.outputs.tag }}
+      drift: ${{ steps.plan.outputs.drift }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKER_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
+        run: |
+          rc=0
+          node scripts/check-workers-builds.mjs || rc=$?
+          case "$rc" in
+            0) echo drift=false >> "$GITHUB_OUTPUT" ;;
+            1)
+              if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+                [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]]
+                git show "$BEFORE:workers-builds.json" | jq -e '.expected != null' >/dev/null
+              fi
+              echo drift=true >> "$GITHUB_OUTPUT" ;;
+            *) exit "$rc" ;;
+          esac
+          echo "account=$CLOUDFLARE_ACCOUNT_ID" >> "$GITHUB_OUTPUT"
+          echo "tag=$CLOUDFLARE_WORKER_TAG" >> "$GITHUB_OUTPUT"
+  verify-credential:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.verify_credential
+    runs-on: ubuntu-latest
+    environment: cloudflare-builds-production
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Compare production settings using GET
+        run: node scripts/check-workers-builds.mjs
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ needs.plan.outputs.account }}
+          CLOUDFLARE_WORKER_TAG: ${{ needs.plan.outputs.tag }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_WRITE_TOKEN }}
+
+  apply:
+    needs: plan
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && needs.plan.outputs.drift == 'true'
+    runs-on: ubuntu-latest
+    environment: cloudflare-builds-production
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Reject superseded main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$GITHUB_SHA" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+      - name: Recheck, apply changed fields and verify
+        run: node scripts/check-workers-builds.mjs --apply
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ needs.plan.outputs.account }}
+          CLOUDFLARE_WORKER_TAG: ${{ needs.plan.outputs.tag }}
+          BUILDS_EVENT_NAME: ${{ github.event_name }}
+          BUILDS_REF_PROTECTED: ${{ github.ref_protected && 'true' || 'false' }}
+          BUILDS_JOB: ${{ github.job }}
+          BUILDS_WORKFLOW_REF: ${{ github.workflow_ref }}
+          BUILDS_REF: ${{ github.ref }}
+          BUILDS_BEFORE_SHA: ${{ github.event.before }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_WRITE_TOKEN }}

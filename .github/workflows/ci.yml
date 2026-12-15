@@ -33,6 +33,8 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Validate Workers Builds expectations and mock API
+        run: node --test scripts/check-workers-builds.test.mjs
       - name: Lint and formatting
         run: pnpm lint
       - name: Type check
