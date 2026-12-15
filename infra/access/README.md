@@ -31,7 +31,7 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 
 ## 実行と判定
 
-- 初回は mode で scope を明示する。共通3項目（アカウント、本人メール、専用トークン）と ACCESS_SCOPE_JSON のみを使用する。アプリ名の完全一致が1件で、指定ホスト・パス、一意な IdP 参照、単独利用の Allow、本人メールのみを確認する。API から得た ID 等は処理内で一覧と詳細の整合性・型の検証だけに使用する。照合スクリプトの出力は固定の SCOPE OK と件数、または STOP のみ。候補の保存や受け渡しは行わない。Google IdP の種別と有効性、実際の経路は管理者の別確認が必要。
+- 初回は mode で scope を明示する。共通3項目（アカウント、本人メール、専用トークン）と ACCESS_SCOPE_JSON のみを使用する。アプリ名の完全一致が1件で、指定ホスト・パス、一意な IdP 参照、単独利用の Allow、本人メールのみを確認する。API から得た ID 等は処理内で一覧と詳細の整合性・型の検証だけに使用する。照合スクリプトの出力は固定の SCOPE OK と件数、または STOP と固定コードのみ。候補の保存や受け渡しは行わない。Google IdP の種別と有効性、実際の経路は管理者の別確認が必要。
 - 通常は mode の既定値 compare で共通3項目と ACCESS_EXPECTED_JSON（本人が意図した設定と照合して記録した11項目）を使用する。初回成功は11項目の一致を意味しない。未設定時に別モードへ自動移行しない。手動入力欄に実値を入れない。
 
 - PR では Node 26 で `node --test infra/access/audit.test.mjs`。標準 fetch の代わりにローカルの固定応答を使用し、資格情報は不要。
@@ -40,7 +40,8 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 - 公式 API の https://api.cloudflare.com/client/v4/accounts/{account_id}/access/ 配下で [apps 一覧](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/list/)、[apps/{application_id}](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/get/)、[policies/{policy_id}](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/) を GET する。リダイレクト禁止、各15秒。IdP 設定や OAuth 資格情報は取得しない。
 - 一覧と詳細の両方で対象、名称、宛先、許可 IdP 1件、リダイレクト、セッション、ポリシー紐付けと順位を比較。ポリシーは reusable、app_count が1、allow、include が厳密に単一 email、require と exclude は明示的な空配列。追加の承認・分離・理由要求や OPTIONS バイパスが有効なら停止。
 - 終了0の **MATCH: checked fields only** は比較項目だけの一致。IdP の稼働、別ゾーン、一覧から不可視の設定、Worker 実ルート、セッションや実効的な認可は証明しない。API の実際の返却形式も初回実測待ち。
-- 終了1の **STOP** は未確認。inputs は入力、scope は一覧の件数・ページ情報不足、複数ページ、同一ホスト、他 Worker や不明なアプリなど。drift or incomplete fields は差分または必要項目不足。invalid input or API failure は JSON 不正、403、429、タイムアウト、API エラー等。値や応答本文は表示しない。権限やレスポンス仕様を非公開で点検し、不明なら停止を維持する。別トークンへの切替や自動修正は行わない。
+- 終了1の **STOP** は未確認。scope モードのコードは停止段階を示し、原因を断定しない。`INPUT` は入力、`API` は各 GET の通信・応答形式、`INVENTORY` は一覧の完全性、`TARGET` は対象の特定・経路・関連付け、`WORKER_HOST` は Worker のホスト確認に必要な上位フィールドが両方欠落、`POLICY_CHECK` はアプリとポリシーの最終照合を示す。
+- compare モードの inputs は入力、scope は一覧の件数・ページ情報不足、複数ページ、同一ホスト、他 Worker や不明なアプリなど。drift or incomplete fields は差分または必要項目不足。invalid input or API failure は JSON 不正、403、429、タイムアウト、API エラー等。値や応答本文は表示しない。権限やレスポンス仕様を非公開で点検し、不明なら停止を維持する。別トークンへの切替や自動修正は行わない。
 
 ## Google OAuth の手動設定手順
 

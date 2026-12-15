@@ -119,6 +119,19 @@ function matches(app, policy, e, email) {
 }
 
 export async function audit(env, request = fetch) {
+  let stage = "INPUT";
+  const stop = (legacy) =>
+    env?.ACCESS_MODE === "scope" ? `STOP: ${stage}` : legacy;
+  function checkedTarget(app, e) {
+    if (target(app, e)) return true;
+    if (
+      e.worker_id !== null &&
+      app.domain === undefined &&
+      app.self_hosted_domains === undefined
+    )
+      stage = "WORKER_HOST";
+    return false;
+  }
   try {
     const {
       ACCESS_ACCOUNT_ID: account,
@@ -126,7 +139,7 @@ export async function audit(env, request = fetch) {
       CLOUDFLARE_ACCESS_READ_TOKEN: token,
     } = env;
     const mode = env.ACCESS_MODE ?? "compare";
-    if (mode !== "compare" && mode !== "scope") return "STOP: inputs";
+    if (mode !== "compare" && mode !== "scope") return stop("STOP: inputs");
     const initial = mode === "scope";
     const input = JSON.parse(
       initial ? env.ACCESS_SCOPE_JSON : env.ACCESS_EXPECTED_JSON,
@@ -142,8 +155,9 @@ export async function audit(env, request = fetch) {
       !text(token, /^\S+$/) ||
       !text(email, /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/)
     )
-      return "STOP: inputs";
+      return stop("STOP: inputs");
     async function get(path) {
+      stage = "API";
       const response = await request(
         `https://api.cloudflare.com/client/v4/accounts/${account}/access/${path}`,
         {
@@ -162,6 +176,7 @@ export async function audit(env, request = fetch) {
     const { result: apps, result_info: info } = await get(
       "apps?page=1&per_page=50",
     );
+    stage = "INVENTORY";
     if (
       !Array.isArray(apps) ||
       info?.page !== 1 ||
@@ -175,13 +190,14 @@ export async function audit(env, request = fetch) {
           info.per_page < apps.length)) ||
       apps.length > 50
     )
-      return "STOP: scope";
+      return stop("STOP: scope");
+    stage = "TARGET";
     const listed = one(
       apps.filter((a) =>
         initial ? a.name === input.app_name : a.id === input.application_id,
       ),
     );
-    if (!listed) return "STOP: scope";
+    if (!listed) return stop("STOP: scope");
     // Discover only within the explicitly chosen app. These fields are not a baseline.
     const e = initial
       ? {
@@ -197,38 +213,38 @@ export async function audit(env, request = fetch) {
       : input;
     if (
       !text(e.policy_id, uuid) ||
-      !target(listed, e) ||
+      !checkedTarget(listed, e) ||
       !apps.every((a) => a.id === e.application_id || unrelated(a, e))
     )
-      return "STOP: scope";
+      return stop("STOP: scope");
     const { result: app } = await get(`apps/${e.application_id}`);
+    stage = "TARGET";
     if (
       app.id !== e.application_id ||
       one(app.policies)?.id !== e.policy_id ||
-      !target(app, e)
+      !checkedTarget(app, e)
     )
-      return "STOP: scope";
+      return stop("STOP: scope");
     const { result: policy } = await get(`policies/${e.policy_id}`);
+    stage = "POLICY_CHECK";
     if (initial) e.policy_name = policy.name;
     if (
       !valid(e) ||
       !matches(app, policy, e, email) ||
       !matches(listed, policy, e, email)
     )
-      return "STOP: drift or incomplete fields";
+      return stop("STOP: drift or incomplete fields");
     return initial
       ? "SCOPE OK: 1 app, 1 IdP reference, 1 policy, 1 email; baseline not compared"
       : "MATCH: checked fields only";
   } catch {
-    return "STOP: invalid input or API failure";
+    return stop("STOP: invalid input or API failure");
   }
 }
 
 if (import.meta.main) {
   const result = await audit(process.env);
   const ok = result.startsWith("MATCH:") || result.startsWith("SCOPE OK:");
-  console.log(
-    process.env.ACCESS_MODE === "scope" && !ok ? "STOP: scope" : result,
-  );
+  console.log(result);
   process.exitCode = ok ? 0 : 1;
 }
