@@ -2,14 +2,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { audit } from "./audit.mjs";
-import { intent, plan, select } from "./plan.mjs";
+import { checkRecoverySource, intent, plan, select } from "./plan.mjs";
 import {
   backup,
   fingerprint,
   preserve,
   preserveIntent,
+  recoverShortening,
   restoreBody,
+  shorten,
+  shorteningFingerprint,
   stageBackup,
+  stageShortening,
 } from "./preserve.mjs";
 import { lookup, verified } from "./worker.mjs";
 
@@ -1348,4 +1352,257 @@ test("same reviewed snapshot digest crosses the two first-attempt dispatches, no
     }).approved,
     full,
   );
+});
+
+test("only explicit reductions are eligible and only session_duration changes", () => {
+  const live = preservedPolicy();
+  const scope = hypotheticalScope;
+  const plan = shorteningFingerprint(scope, live, "24h");
+  assert.deepEqual(plan.body, { ...plan.original, session_duration: "24h" });
+  assert.notEqual(plan.before, plan.after);
+  assert.notEqual(plan.full, shorteningFingerprint(scope, live, "12h").full);
+  assert.throws(() => shorteningFingerprint(scope, live, "preserve"));
+  for (const value of ["24h", "12h", "0h", "24h24h", null, "garbage"])
+    assert.throws(() =>
+      shorteningFingerprint(scope, { ...live, session_duration: value }, "24h"),
+    );
+  assert.throws(() =>
+    shorteningFingerprint(
+      scope,
+      { ...live, connection_rules: { rdp: { extra: true } } },
+      "24h",
+    ),
+  );
+});
+
+test("shortening sends exactly one PUT and recovery restores only the exact approved post-state", async () => {
+  const live = preservedPolicy();
+  const scope = hypotheticalScope;
+  const plan = shorteningFingerprint(scope, live, "24h");
+  const after = {
+    ...live,
+    session_duration: "24h",
+    updated_at: "2026-12-15T12:02:00Z",
+  };
+  const restored = { ...live, updated_at: "2026-12-15T12:03:00Z" };
+  const calls = [];
+  const mock = cloudMock(
+    [live, live, after, after, after, restored, restored],
+    calls,
+  );
+  const capsule = await stageShortening(
+    scope,
+    mockToken,
+    plan.full,
+    "24h",
+    mock,
+  );
+  assert.equal(
+    await shorten(
+      scope,
+      mockToken,
+      plan.full,
+      capsule,
+      async () => {},
+      "24h",
+      mock,
+    ),
+    "MATCH: ONE_PUT_SHORTENED",
+  );
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["GET", "GET", "PUT", "GET"],
+  );
+  assert.deepEqual(JSON.parse(calls[2].body), plan.body);
+  const post = fingerprint(scope, after).full;
+  assert.equal(
+    await recoverShortening(
+      scope,
+      mockToken,
+      post,
+      capsule,
+      async () => {},
+      mock,
+    ),
+    "MATCH: ONE_PUT_RESTORED",
+  );
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["GET", "GET", "PUT", "GET", "GET", "PUT", "GET"],
+  );
+  assert.deepEqual(JSON.parse(calls[5].body), plan.original);
+});
+
+test("recovery refuses changed or unapproved state, expired backups, different token and rejected owner confirmation", async () => {
+  const live = preservedPolicy();
+  const scope = hypotheticalScope;
+  const plan = shorteningFingerprint(scope, live, "24h");
+  const after = {
+    ...live,
+    session_duration: "24h",
+    updated_at: "2026-12-15T12:02:00Z",
+  };
+  const capsule = await stageShortening(
+    scope,
+    mockToken,
+    plan.full,
+    "24h",
+    cloudMock([live], []),
+  );
+  const post = fingerprint(scope, after).full;
+  for (const [state, auth, claim, confirm, at] of [
+    [live, mockToken, post, async () => {}, Date.now()],
+    [
+      { ...after, connection_rules: { rdp: {} } },
+      mockToken,
+      post,
+      async () => {},
+      Date.now(),
+    ],
+    [
+      { ...after, updated_at: live.updated_at },
+      mockToken,
+      post,
+      async () => {},
+      Date.now(),
+    ],
+    [after, mockToken, "f".repeat(64), async () => {}, Date.now()],
+    [
+      after,
+      mockToken,
+      post,
+      async () => {
+        throw Error();
+      },
+      Date.now(),
+    ],
+    [after, mockToken, post, async () => {}, Date.now() + 3600000],
+    [after, "other-long-token-should-error", post, async () => {}, Date.now()],
+  ]) {
+    const calls = [];
+    assert.equal(
+      await recoverShortening(
+        scope,
+        auth,
+        claim,
+        capsule,
+        confirm,
+        cloudMock([state], calls),
+        at,
+      ),
+      "STOP: NO_WRITE_PREFLIGHT",
+    );
+    assert.ok(calls.every((c) => c.method === "GET"));
+  }
+});
+
+test("failed PUT after shortening or recovery gets read-back only", async () => {
+  const live = preservedPolicy();
+  const scope = hypotheticalScope;
+  const plan = shorteningFingerprint(scope, live, "24h");
+  const after = {
+    ...live,
+    session_duration: "24h",
+    updated_at: "2026-12-15T12:02:00Z",
+  };
+  const capsule = await stageShortening(
+    scope,
+    mockToken,
+    plan.full,
+    "24h",
+    cloudMock([live], []),
+  );
+  const a = [];
+  assert.equal(
+    await shorten(
+      scope,
+      mockToken,
+      plan.full,
+      capsule,
+      async () => {},
+      "24h",
+      cloudMock([live, new Error(), after], a),
+    ),
+    "STOP: WRITE_STATUS_UNCERTAIN_VALUES_MATCH",
+  );
+  assert.deepEqual(
+    a.map((v) => v.method),
+    ["GET", "PUT", "GET"],
+  );
+  const b = [];
+  assert.equal(
+    await recoverShortening(
+      scope,
+      mockToken,
+      fingerprint(scope, after).full,
+      capsule,
+      async () => {},
+      cloudMock([after, new Error(), after], b),
+    ),
+    "STOP: POST_WRITE_DRIFT",
+  );
+  assert.deepEqual(
+    b.map((v) => v.method),
+    ["GET", "PUT", "GET"],
+  );
+});
+
+test("recovery provenance rejects a foreign run, fork, SHA, workflow and artifact", async () => {
+  const op = {
+    mode: "restore-approved-shortening",
+    scope: hypotheticalScope,
+    source: { run: "321" },
+  };
+  const owner = { id: 8026028 };
+  const repo = { id: 1488747351 };
+  const prior = {
+    id: 321,
+    status: "completed",
+    conclusion: "success",
+    event: "workflow_dispatch",
+    run_attempt: 1,
+    path: ".github/workflows/access-plan.yml",
+    head_branch: "main",
+    head_sha: hypotheticalScope.sha,
+    actor: owner,
+    triggering_actor: owner,
+    repository: repo,
+    head_repository: repo,
+  };
+  const artifact = {
+    name: "access-rollback-sealed",
+    expired: false,
+    size_in_bytes: 8400,
+  };
+  const check = async ({ source = op, run = prior, a = artifact } = {}) => {
+    const calls = [];
+    await checkRecoverySource({ GH_TOKEN: "fake" }, source, (url, opts) => {
+      assert.equal(opts.method, "GET");
+      assert.equal(opts.redirect, "error");
+      calls.push(url);
+      return {
+        status: 200,
+        json: () =>
+          url.endsWith("/artifacts") ? { total_count: 1, artifacts: [a] } : run,
+      };
+    });
+    assert.deepEqual(calls, [
+      "https://api.github.com/repos/ttokutake/basketball-news/actions/runs/321",
+      "https://api.github.com/repos/ttokutake/basketball-news/actions/runs/321/artifacts",
+    ]);
+  };
+  await check();
+  for (const fake of [
+    { source: { ...op, source: { run: hypotheticalScope.run } } },
+    { source: { ...op, source: { run: "../branch" } } },
+    { run: { ...prior, path: ".github/workflows/ci.yml" } },
+    { run: { ...prior, head_repository: { id: 3 } } },
+    { run: { ...prior, head_sha: "f".repeat(40) } },
+    { run: { ...prior, triggering_actor: { id: 3 } } },
+    { run: { ...prior, run_attempt: 2 } },
+    { a: { ...artifact, name: "different" } },
+    { a: { ...artifact, expired: true } },
+    { a: { ...artifact, size_in_bytes: 999999 } },
+  ])
+    await assert.rejects(check(fake));
 });
