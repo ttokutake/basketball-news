@@ -19,11 +19,23 @@ export function preserveIntent(env, event) {
   const i = event.inputs ?? {};
   const mode = i.operation || "plan";
   if (mode === "plan") {
-    checked(!i.revision && !i.account && !i.policy && !i.approved_plan);
+    checked(
+      !i.revision &&
+        !i.account &&
+        !i.policy &&
+        !i.approved_plan &&
+        !i.source_run,
+    );
     return null;
   }
   checked(
-    (mode === "inspect-production" || mode === "preserve-production") &&
+    [
+      "inspect-production",
+      "preserve-production",
+      "inspect-shortening",
+      "shorten-production",
+      "restore-approved-shortening",
+    ].includes(mode) &&
       env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
       env.GITHUB_REPOSITORY === "ttokutake/basketball-news" &&
       event.repository.id === 1488747351 &&
@@ -44,9 +56,15 @@ export function preserveIntent(env, event) {
       /^[1-9]\d{0,19}$/.test(env.GITHUB_RUN_ID),
   );
   checked(
-    mode === "inspect-production"
+    mode === "inspect-production" || mode === "inspect-shortening"
       ? !i.approved_plan
       : typeof i.approved_plan === "string" && digestId.test(i.approved_plan),
+  );
+  const restore = mode === "restore-approved-shortening";
+  checked(
+    restore
+      ? typeof i.source_run === "string" && /^[1-9]\d{0,19}$/.test(i.source_run)
+      : !i.source_run,
   );
   return {
     mode,
@@ -57,6 +75,7 @@ export function preserveIntent(env, event) {
       run: env.GITHUB_RUN_ID,
     },
     approved: i.approved_plan,
+    ...(restore ? { source: { run: i.source_run } } : {}),
   };
 }
 
@@ -281,6 +300,201 @@ export async function stageBackup(scope, token, full, request = fetch) {
   return backup(scope, token, live.body);
 }
 
+// The only new mutation controlled by the declaration is session_duration.
+// Reject inherited, ambiguous, out-of-range and equal or longer lifetimes.
+function sessionMilliseconds(value) {
+  const m =
+    /^(?:(\d{1,3})h)?(?:(\d{1,5})m)?(?:(\d{1,7})s)?(?:(\d{1,9})ms)?$/.exec(
+      value,
+    );
+  checked(m && m[0] === value);
+  const [, hours, minutes, seconds, ms] = m;
+  const total =
+    3600000 * Number(hours || 0) +
+    60000 * Number(minutes || 0) +
+    1000 * Number(seconds || 0) +
+    Number(ms || 0);
+  checked(total > 0 && total <= 744 * 3600000);
+  return total;
+}
+
+export function shorteningFingerprint(scope, policy, duration) {
+  checked(duration === "24h" || duration === "12h");
+  const before = inspect(scope, policy);
+  const live = sessionMilliseconds(policy.session_duration);
+  const next = sessionMilliseconds(duration);
+  // A plan with no remaining change is just a read, not a PUT.
+  checked(next < live);
+  const outcome = inspect(scope, { ...policy, session_duration: duration });
+  return {
+    body: outcome.body,
+    original: before.body,
+    before: before.stable,
+    after: outcome.stable,
+    full: stamp(scope, [
+      "shorten-only/v1",
+      duration,
+      before.full,
+      outcome.stable,
+    ]),
+  };
+}
+
+export async function stageShortening(
+  scope,
+  token,
+  full,
+  duration,
+  request = fetch,
+) {
+  checked(digestId.test(full));
+  const plan = shorteningFingerprint(
+    scope,
+    await current(scope, token, request),
+    duration,
+  );
+  checked(plan.full === full);
+  return backup(scope, token, {
+    version: "shorten-only/v1",
+    full,
+    original: plan.original,
+    before: plan.before,
+    after: plan.after,
+    issued: Date.now(),
+  });
+}
+
+function shortenedBackup(scope, token, capsule, time = Date.now()) {
+  const state = restoreBody(scope, token, capsule);
+  checked(
+    record(state) &&
+      equal(Object.keys(state).sort(), [
+        "after",
+        "before",
+        "full",
+        "issued",
+        "original",
+        "version",
+      ]) &&
+      state.version === "shorten-only/v1" &&
+      record(state.original) &&
+      [state.full, state.before, state.after].every(
+        (x) => typeof x === "string" && digestId.test(x),
+      ) &&
+      Number.isSafeInteger(state.issued) &&
+      Number.isSafeInteger(time) &&
+      time >= state.issued &&
+      time - state.issued <= 30 * 60000,
+  );
+  return state;
+}
+
+async function sendOnce(scope, token, confirmMain, request, prepare, match) {
+  let putAttempted = false;
+  try {
+    const live = await current(scope, token, request);
+    const { body, expected } = prepare(live);
+    await confirmMain();
+    putAttempted = true;
+    let accepted = false;
+    try {
+      const result = await current(scope, token, request, body);
+      accepted = inspect(scope, result).stable === expected;
+    } catch {
+      // Response failed after writing might have begun. Never resend.
+    }
+    const after = inspect(scope, await current(scope, token, request));
+    if (after.stable !== expected) return "STOP: POST_WRITE_DRIFT";
+    return accepted ? match : "STOP: WRITE_STATUS_UNCERTAIN_VALUES_MATCH";
+  } catch {
+    return putAttempted
+      ? "STOP: WRITE_RESULT_UNCONFIRMED"
+      : "STOP: NO_WRITE_PREFLIGHT";
+  }
+}
+
+export async function shorten(
+  scope,
+  token,
+  full,
+  capsule,
+  confirmMain,
+  duration,
+  request = fetch,
+) {
+  return sendOnce(
+    scope,
+    token,
+    confirmMain,
+    request,
+    (live) => {
+      checked(digestId.test(full));
+      const planned = shorteningFingerprint(scope, live, duration);
+      const stored = shortenedBackup(scope, token, capsule);
+      checked(
+        planned.full === full &&
+          stored.full === full &&
+          stored.before === planned.before &&
+          stored.after === planned.after &&
+          equal(planned.original, stored.original),
+      );
+      return { body: planned.body, expected: planned.after };
+    },
+    "MATCH: ONE_PUT_SHORTENED",
+  );
+}
+
+// A recovery-only invocation must establish an
+// independent owner approval and verify the exact original artifact provenance.
+export async function recoverShortening(
+  scope,
+  token,
+  approvedAfterFull,
+  capsule,
+  confirmOwnerRecovery,
+  request = fetch,
+  time = Date.now(),
+  captureStable,
+) {
+  let expected;
+  let expiresAt;
+  const result = await sendOnce(
+    scope,
+    token,
+    async () => {
+      await confirmOwnerRecovery();
+      checked(Date.now() <= expiresAt);
+    },
+    request,
+    (live) => {
+      const stored = shortenedBackup(scope, token, capsule, time);
+      const present = inspect(scope, live);
+      checked(
+        present.full === approvedAfterFull && present.stable === stored.after,
+      );
+      const restored = inspect(scope, {
+        ...live,
+        session_duration: stored.original.session_duration,
+      });
+      checked(
+        restored.stable === stored.before &&
+          equal(restored.body, stored.original),
+      );
+      expected = stored.before;
+      expiresAt = stored.issued + 30 * 60000;
+      return { body: restored.body, expected };
+    },
+    "MATCH: ONE_PUT_RESTORED",
+  );
+  if (
+    expected &&
+    (result === "MATCH: ONE_PUT_RESTORED" ||
+      result === "STOP: WRITE_STATUS_UNCERTAIN_VALUES_MATCH")
+  )
+    captureStable?.(expected);
+  return result;
+}
+
 export async function preserve(
   scope,
   token,
@@ -289,30 +503,18 @@ export async function preserve(
   confirmMain,
   request = fetch,
 ) {
-  let putAttempted = false;
-  try {
-    checked(digestId.test(full));
-    const before = inspect(scope, await current(scope, token, request));
-    const scheduled = restoreBody(scope, token, capsule);
-    checked(before.full === full && equal(before.body, scheduled));
-    await confirmMain();
-    // Every guard above is read-only; the approved endpoint is never retried.
-    putAttempted = true;
-    let accepted = false;
-    try {
-      const result = await current(scope, token, request, before.body);
-      accepted = inspect(scope, result).stable === before.stable;
-    } catch {
-      // The server might have accepted it. Only GET below, never resend.
-    }
-    const after = inspect(scope, await current(scope, token, request));
-    if (after.stable !== before.stable) return "STOP: POST_WRITE_DRIFT";
-    return accepted
-      ? "MATCH: ONE_PUT_PRESERVED"
-      : "STOP: WRITE_STATUS_UNCERTAIN_VALUES_MATCH";
-  } catch {
-    return putAttempted
-      ? "STOP: WRITE_RESULT_UNCONFIRMED"
-      : "STOP: NO_WRITE_PREFLIGHT";
-  }
+  return sendOnce(
+    scope,
+    token,
+    confirmMain,
+    request,
+    (live) => {
+      checked(digestId.test(full));
+      const before = inspect(scope, live);
+      const scheduled = restoreBody(scope, token, capsule);
+      checked(before.full === full && equal(before.body, scheduled));
+      return { body: before.body, expected: before.stable };
+    },
+    "MATCH: ONE_PUT_PRESERVED",
+  );
 }

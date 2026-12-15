@@ -4,9 +4,17 @@ on:
     inputs:
       operation:
         type: choice
-        description: Read only, or one explicit identical-value PUT
+        description: Read only, one identical PUT, or one approved shortening PUT
         default: plan
-        options: [plan, inspect-production, preserve-production]
+        options:
+          [
+            plan,
+            inspect-production,
+            preserve-production,
+            inspect-shortening,
+            shorten-production,
+            restore-approved-shortening,
+          ]
       revision:
         type: string
         description: Exact reviewed main SHA for a production check
@@ -16,9 +24,12 @@ on:
       policy:
         type: string
         description: Reviewed existing Cloudflare policy ID for the check
+      source_run:
+        type: string
+        description: Original shortening Actions run, for recovery only
       approved_plan:
         type: string
-        description: Fingerprint from the read-only inspection, only for identical-value PUT
+        description: Approved read-only fingerprint, or the observed recovery reference
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -122,7 +133,7 @@ jobs:
         run: node infra/access/plan.mjs --plan
       - name: Inspect production state without updating
         id: preflight
-        if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'inspect-production' || inputs.operation == 'preserve-production')
+        if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'inspect-production' || inputs.operation == 'preserve-production' || inputs.operation == 'inspect-shortening' || inputs.operation == 'shorten-production' || inputs.operation == 'restore-approved-shortening')
         env:
           GH_TOKEN: ${{ github.token }}
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
@@ -136,7 +147,7 @@ jobs:
   preserve:
     needs: compare
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.operation == 'preserve-production' &&
+      github.event_name == 'workflow_dispatch' && (inputs.operation == 'preserve-production' || inputs.operation == 'shorten-production') &&
       github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.revision &&
       github.actor == 'ttokutake' && github.actor_id == '8026028' &&
       github.triggering_actor == github.actor && github.run_attempt == '1' &&
@@ -168,18 +179,65 @@ jobs:
           path: ${{ runner.temp }}/access-rollback.sealed
           retention-days: 1
           if-no-files-found: error
-      - name: Issue at most one identical-value PUT and re-read
+      - name: Issue at most one approved PUT and re-read
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCESS_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_WRITE_TOKEN }}
           FULL_EXPECTED: ${{ needs.compare.outputs.full }}
         run: node infra/access/plan.mjs --one-put
+  restore:
+    outputs:
+      stable: ${{ steps.restore.outputs.stable }}
+    needs: compare
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'restore-approved-shortening' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.revision &&
+      github.actor == 'ttokutake' && github.actor_id == '8026028' &&
+      github.triggering_actor == github.actor && github.run_attempt == '1' &&
+      github.repository_id == '1488747351' && needs.compare.outputs.full != '' &&
+      needs.compare.outputs.full == inputs.approved_plan
+    environment: cloudflare-access-production
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: infra/access
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Authenticate source run and encrypted backup metadata
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL_EXPECTED: ${{ needs.compare.outputs.full }}
+        run: node infra/access/plan.mjs --check-recovery-source
+      - name: Download only the verified source capsule
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ steps.source.outputs.source }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
+          gh run download "$SOURCE_RUN" --repo github.com/ttokutake/basketball-news --name access-rollback-sealed --dir "$RUNNER_TEMP/access-restore-source"
+      - name: Restore only the original lifetime on exact approved post-write state
+        id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL_EXPECTED: ${{ needs.compare.outputs.full }}
+          CLOUDFLARE_ACCESS_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_WRITE_TOKEN }}
+        run: node infra/access/plan.mjs --one-restore
   post-verify:
-    needs: [worker, compare, preserve]
+    needs: [worker, compare, preserve, restore]
     if: >-
       always() && github.event_name == 'workflow_dispatch' &&
-      inputs.operation == 'preserve-production' && needs.compare.outputs.stable != '' &&
-      (needs.preserve.result == 'success' || needs.preserve.result == 'failure')
+      (inputs.operation == 'preserve-production' || inputs.operation == 'shorten-production' || inputs.operation == 'restore-approved-shortening') && needs.compare.outputs.stable != '' &&
+      (needs.preserve.result == 'success' || needs.preserve.result == 'failure' || needs.restore.result == 'success' || needs.restore.result == 'failure')
     environment: cloudflare-access-read
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -202,7 +260,7 @@ jobs:
           ACCESS_EXPECTED_JSON: ${{ secrets.ACCESS_EXPECTED_JSON }}
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
-          STABLE_EXPECTED: ${{ needs.compare.outputs.stable }}
+          STABLE_EXPECTED: ${{ needs.restore.outputs.stable || needs.compare.outputs.stable }}
         run: node infra/access/plan.mjs --preserve-post
   recheck:
     needs: [proposal, compare]
