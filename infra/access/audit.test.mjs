@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { audit } from "./audit.mjs";
-import { diagnose, intent, plan, select } from "./plan.mjs";
-import { openReceipt, schemaReceipt } from "./schema-receipt.mjs";
+import { intent, plan, select } from "./plan.mjs";
+import {
+  backup,
+  fingerprint,
+  preserve,
+  preserveIntent,
+  restoreBody,
+  stageBackup,
+} from "./preserve.mjs";
 import { lookup, verified } from "./worker.mjs";
 
 const id = (n) => `00000000-0000-4000-8000-00000000000${n}`;
@@ -999,204 +1005,347 @@ test("unknown keys and their values are not echoed; only the count is shown", as
   );
 });
 
-const receiptKeys = () => generateKeyPairSync("rsa", { modulusLength: 3072 });
-function receiptFixture() {
-  const keys = receiptKeys();
-  const sha = "c".repeat(40);
+test("a matching UID is only metadata on the already verified target", async () => {
+  assert.equal(
+    await preview(({ policy }) => {
+      policy.uid = policy.id;
+    }),
+    "PLAN: SHORTEN_ONLY",
+  );
+  assert.equal(
+    await preview(({ policy, app, apps }) => {
+      policy.uid = policy.id;
+      app.policies[0].uid = policy.id;
+      apps[0].policies[0].uid = policy.id;
+      policy.connection_rules = { rdp: {} };
+    }, "preserve"),
+    "STOP: OTHER_CONTROLS CONNECTION_RULES_SCHEMA_MATCH",
+  );
+  assert.equal(
+    await preview(({ policy }) => {
+      policy.uid = policy.id;
+      policy.future_setting = "unprinted";
+    }),
+    "STOP: UNKNOWN_FIELDS OTHER_TOP_LEVEL_FIELDS_1",
+  );
+});
+
+test("malformed UID, wrong binding and unverified canonical IDs never allow a plan", async () => {
+  for (const uid of [null, 123, {}, [], "", id(9), "untrusted\nuid"]) {
+    assert.equal(
+      await preview(({ policy }) => {
+        policy.uid = uid;
+      }),
+      "STOP: POLICY_UID_MISMATCH",
+    );
+  }
+  assert.equal(
+    await preview(({ policy, app }) => {
+      policy.uid = policy.id;
+      app.policies[0].uid = id(9);
+    }),
+    "STOP: POLICY_UID_MISMATCH",
+  );
+  assert.equal(
+    await preview(({ policy, apps }) => {
+      policy.uid = policy.id;
+      apps[0].policies[0].uid = id(9);
+    }),
+    "STOP: POLICY_UID_MISMATCH",
+  );
+  assert.equal(
+    await preview(({ policy }) => {
+      policy.id = id(9);
+      policy.uid = policy.id;
+    }),
+    "STOP: drift or incomplete fields",
+  );
+});
+
+test("documented connection rules are identified without assuming preservation", async () => {
+  for (const value of [
+    {},
+    { rdp: {} },
+    { rdp: { allowed_clipboard_local_to_remote_formats: [] } },
+    {
+      rdp: {
+        allowed_clipboard_local_to_remote_formats: ["file", "text"],
+        allowed_clipboard_remote_to_local_formats: ["text"],
+      },
+    },
+  ])
+    assert.equal(
+      await preview(({ policy }) => {
+        policy.connection_rules = value;
+      }, "preserve"),
+      "STOP: OTHER_CONTROLS CONNECTION_RULES_SCHEMA_MATCH",
+    );
+});
+
+test("unfamiliar connection rules and conflicting bindings stop without key or value disclosure", async () => {
+  for (const value of [
+    null,
+    [],
+    true,
+    "private",
+    { undocumented_control: "not surfaced" },
+    { rdp: null },
+    { rdp: [] },
+    { rdp: { undocumented_nested: "not surfaced" } },
+    { rdp: { allowed_clipboard_local_to_remote_formats: true } },
+    {
+      rdp: {
+        allowed_clipboard_local_to_remote_formats: ["unsupported", "text"],
+      },
+    },
+    { rdp: { allowed_clipboard_remote_to_local_formats: ["file", "file"] } },
+  ])
+    assert.equal(
+      await preview(({ policy }) => {
+        policy.connection_rules = value;
+      }, "preserve"),
+      "STOP: OTHER_CONTROLS CONNECTION_RULES_SCHEMA_UNSUPPORTED",
+    );
+  assert.equal(
+    await preview(({ policy, app }) => {
+      policy.connection_rules = { rdp: {} };
+      app.policies[0].connection_rules = {
+        rdp: { allowed_clipboard_local_to_remote_formats: [] },
+      };
+    }, "preserve"),
+    "STOP: OTHER_CONTROLS CONNECTION_RULES_SCHEMA_MATCH BINDING_MISMATCH",
+  );
+});
+
+const hypotheticalScope = {
+  account: "a".repeat(32),
+  policy: id(2),
+  sha: "c".repeat(40),
+  run: "123",
+};
+const mockToken = "fake-token-for-mock-tests-only";
+function preservedPolicy() {
+  const { policy } = fixture();
+  return {
+    ...policy,
+    uid: policy.id,
+    session_duration: "720h",
+    updated_at: "2026-12-15T12:00:00Z",
+    created_at: "2026-12-14T12:00:00Z",
+    connection_rules: {
+      rdp: {
+        allowed_clipboard_local_to_remote_formats: ["file", "text"],
+        allowed_clipboard_remote_to_local_formats: [],
+      },
+    },
+  };
+}
+function cloudMock(responses, trace) {
+  return async (url, opts) => {
+    assert.equal(
+      url,
+      `https://api.cloudflare.com/client/v4/accounts/${hypotheticalScope.account}/access/policies/${hypotheticalScope.policy}`,
+    );
+    assert.equal(opts.redirect, "error");
+    assert.equal(opts.headers.Authorization, `Bearer ${mockToken}`);
+    trace.push(opts);
+    const value = responses.shift();
+    if (value instanceof Error) throw value;
+    return {
+      status: value ? 200 : 503,
+      json: async () => ({ success: true, errors: [], result: value }),
+    };
+  };
+}
+
+test("one approved identical-value PUT preserves filters, session and clipboard direction", async () => {
+  const policy = preservedPolicy();
+  const { body, full } = fingerprint(hypotheticalScope, policy);
+  assert.deepEqual(body.include, policy.include);
+  assert.deepEqual(body.require, policy.require);
+  assert.deepEqual(body.exclude, []);
+  assert.equal(body.session_duration, policy.session_duration);
+  assert.deepEqual(body.connection_rules, policy.connection_rules);
+  for (const field of [
+    "uid",
+    "id",
+    "reusable",
+    "app_count",
+    "created_at",
+    "updated_at",
+    "approval_groups",
+  ])
+    assert.ok(!Object.hasOwn(body, field));
+  const after = { ...policy, updated_at: "2026-12-15T12:01:00Z" };
+  const calls = [];
+  const fn = cloudMock([policy, policy, after, after], calls);
+  const capsule = await stageBackup(hypotheticalScope, mockToken, full, fn);
+  assert.equal(capsule.length, 8220);
+  assert.ok(!capsule.includes(fixture().env.ACCESS_OWNER_EMAIL));
+  assert.deepEqual(restoreBody(hypotheticalScope, mockToken, capsule), body);
+  const ok = await preserve(
+    hypotheticalScope,
+    mockToken,
+    full,
+    capsule,
+    async () => {
+      assert.equal(calls.length, 2);
+    },
+    fn,
+  );
+  assert.equal(ok, "MATCH: ONE_PUT_PRESERVED");
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["GET", "GET", "PUT", "GET"],
+  );
+  assert.deepEqual(JSON.parse(calls[2].body), body);
+});
+
+test("stale identities, fingerprints, tampered backup and main changes stop before PUT", async () => {
+  const policy = preservedPolicy();
+  const { full, body } = fingerprint(hypotheticalScope, policy);
+  for (const patch of [
+    { id: id(4) },
+    { uid: id(4) },
+    { app_count: 2 },
+    { connection_rules: { rdp: { unknown: "safe-looking" } } },
+    { future_setting: "value" },
+    { session_duration: "0h" },
+    { approval_required: true },
+    { updated_at: "unrecognised" },
+  ])
+    assert.throws(() =>
+      fingerprint(hypotheticalScope, { ...policy, ...patch }),
+    );
+  const capsule = backup(hypotheticalScope, mockToken, body);
+  const damaged = Buffer.from(capsule);
+  damaged[14] ^= 1;
+  assert.throws(() =>
+    restoreBody({ ...hypotheticalScope, run: "456" }, mockToken, capsule),
+  );
+  assert.throws(() => restoreBody(hypotheticalScope, mockToken, damaged));
+  for (const [live, snapshot, confirm] of [
+    [
+      { ...policy, updated_at: "2026-12-15T12:01:00Z" },
+      capsule,
+      async () => {},
+    ],
+    [policy, damaged, async () => {}],
+    [
+      policy,
+      capsule,
+      async () => {
+        throw new Error();
+      },
+    ],
+  ]) {
+    const calls = [];
+    assert.equal(
+      await preserve(
+        hypotheticalScope,
+        mockToken,
+        full,
+        snapshot,
+        confirm,
+        cloudMock([live], calls),
+      ),
+      "STOP: NO_WRITE_PREFLIGHT",
+    );
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ["GET"],
+    );
+  }
+});
+
+test("PUT response errors or drift trigger only read-back, never a second write", async () => {
+  const policy = preservedPolicy();
+  const { body, full } = fingerprint(hypotheticalScope, policy);
+  const capsule = backup(hypotheticalScope, mockToken, body);
+  for (const [response, readback, result] of [
+    [new Error(), policy, "STOP: WRITE_STATUS_UNCERTAIN_VALUES_MATCH"],
+    [
+      policy,
+      { ...policy, connection_rules: { rdp: {} } },
+      "STOP: POST_WRITE_DRIFT",
+    ],
+    [policy, null, "STOP: WRITE_RESULT_UNCONFIRMED"],
+  ]) {
+    const calls = [];
+    assert.equal(
+      await preserve(
+        hypotheticalScope,
+        mockToken,
+        full,
+        capsule,
+        async () => {},
+        cloudMock([policy, response, readback], calls),
+      ),
+      result,
+    );
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ["GET", "PUT", "GET"],
+    );
+  }
+});
+
+test("same reviewed snapshot digest crosses the two first-attempt dispatches, not targets or SHA", () => {
+  const policy = preservedPolicy();
+  const full = fingerprint(hypotheticalScope, policy).full;
+  assert.equal(
+    fingerprint({ ...hypotheticalScope, run: "999" }, policy).full,
+    full,
+  );
+  assert.notEqual(
+    fingerprint({ ...hypotheticalScope, sha: "d".repeat(40) }, policy).full,
+    full,
+  );
   const env = {
     ...runContext,
-    GITHUB_REPOSITORY: "ttokutake/basketball-news",
-    GITHUB_REF: "refs/heads/main",
-    GITHUB_REF_PROTECTED: "true",
     GITHUB_ACTOR: "ttokutake",
     GITHUB_ACTOR_ID: "8026028",
     GITHUB_TRIGGERING_ACTOR: "ttokutake",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REF_PROTECTED: "true",
     GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REPOSITORY: "ttokutake/basketball-news",
   };
   const event = {
     repository: { id: 1488747351, default_branch: "main" },
     inputs: {
-      recipient: keys.publicKey
-        .export({ type: "spki", format: "der" })
-        .toString("base64url"),
-      revision: sha,
+      operation: "inspect-production",
+      revision: hypotheticalScope.sha,
+      account: hypotheticalScope.account,
+      policy: hypotheticalScope.policy,
     },
   };
-  return { keys, sha, env, event };
-}
-
-test("secure schema receipt contains only bounded names and shapes, never values", async () => {
-  const { keys, sha, env, event } = receiptFixture();
-  const f = await bound();
-  Object.assign(f.env, env, {
-    ACCESS_MODE: "compare",
-    ACCESS_EXPECTED_JSON: JSON.stringify(f.expected),
-  });
-  Object.assign(f.policy, {
-    test_flag: "PRIVATE_PAYLOAD",
-    connection_rules: { nested: "PRIVATE_RDP" },
-    purpose_justification_prompt: "PRIVATE_PROMPT",
-    approval_groups: [{ email_addresses: ["PRIVATE_EMAIL"] }],
-    session_duration: "720h",
-    "invalid key with private content": "PRIVATE_CONTENT",
-  });
-  const responses = [f.apps, f.app, f.policy];
-  const seal = await diagnose(f.env, event, base, async (_, options) => {
-    assert.equal(options.method, "GET");
-    assert.equal(options.redirect, "error");
-    return {
-      status: 200,
-      json: () => ({
-        success: true,
-        errors: [],
-        result: responses.shift(),
-        result_info: f.info,
-      }),
-    };
-  });
-  const report = openReceipt(keys.privateKey, sha, f.env.GITHUB_RUN_ID, seal);
-  assert.deepEqual(report, {
-    unknown: [
-      ["test_flag", "string"],
-      ["REDACTED", "string"],
-    ],
-    controls: [
-      ["connection_rules", "object"],
-      ["approval_groups", "array"],
-      ["purpose_justification_prompt", "string"],
-    ],
-  });
-  assert.ok(!JSON.stringify(report).includes("PRIVATE"));
-  assert.equal(seal.length, 2460);
-  assert.ok(!seal.includes("test_flag"));
-  assert.throws(() =>
-    openReceipt(keys.privateKey, "d".repeat(40), f.env.GITHUB_RUN_ID, seal),
-  );
-  assert.throws(() => openReceipt(keys.privateKey, sha, "999", seal));
-  assert.throws(() =>
-    openReceipt(receiptKeys().privateKey, sha, f.env.GITHUB_RUN_ID, seal),
-  );
-  seal[400] ^= 1;
-  assert.throws(() =>
-    openReceipt(keys.privateKey, sha, f.env.GITHUB_RUN_ID, seal),
-  );
-});
-
-test("unauthorised, fork, PR, rerun, malformed key and stale receipts do not start Cloudflare requests", async () => {
-  const good = receiptFixture();
-  const edits = [
-    ({ env }) => {
-      env.GITHUB_ACTOR_ID = "0";
-    },
-    ({ env }) => {
-      env.GITHUB_REPOSITORY = "other/fork";
-    },
-    ({ env }) => {
-      env.GITHUB_REF_PROTECTED = "false";
-    },
-    ({ env }) => {
-      env.GITHUB_RUN_ATTEMPT = "2";
-    },
-    ({ env }) => {
-      env.GITHUB_TRIGGERING_ACTOR = "other";
-    },
-    ({ env }) => {
-      env.GITHUB_EVENT_NAME = "workflow_run";
-    },
-    ({ env }) => {
-      env.GITHUB_EVENT_NAME = "pull_request";
-    },
-    ({ env }) => {
-      env.GITHUB_REF = "refs/heads/branch";
-    },
-    ({ event }) => {
-      event.repository.id = 1;
-    },
-    ({ event }) => {
-      event.inputs.revision = "e".repeat(40);
-    },
-    ({ event }) => {
-      event.inputs.recipient = "bad";
-    },
-    ({ event }) => {
-      event.inputs.recipient += "x";
-    },
-    ({ event }) => {
-      event.inputs.recipient = "a".repeat(801);
-    },
-    ({ event }) => {
-      event.inputs.recipient = "";
-    },
-    ({ event }) => {
-      event.inputs.revision = "";
-    },
-  ];
-  for (const edit of edits) {
-    const fixture = {
-      env: structuredClone(good.env),
-      event: structuredClone(good.event),
-    };
-    edit(fixture);
-    let calls = 0;
-    await assert.rejects(
-      diagnose(fixture.env, fixture.event, base, () => {
-        calls++;
-        throw new Error();
-      }),
+  assert.deepEqual(preserveIntent(env, event).scope, hypotheticalScope);
+  for (const name of ["push", "pull_request", "workflow_run", "schedule"])
+    assert.throws(() =>
+      preserveIntent({ ...env, GITHUB_EVENT_NAME: name }, event),
     );
-    assert.equal(calls, 0);
-  }
-});
-
-test("receipt rejects unbounded metadata and classifies only top-level shapes", () => {
-  const knownFields = new Set();
-  const policy = Object.fromEntries(
-    Array.from({ length: 13 }, (_, i) => [`field_${i}`, null]),
+  assert.throws(() =>
+    preserveIntent({ ...env, GITHUB_RUN_ATTEMPT: "2" }, event),
   );
-  assert.throws(() => schemaReceipt(policy, knownFields, []));
-  const next = {
-    masked_token: 87,
-    type_value: null,
-    connection_rules: {},
-    approval_groups: [],
-    purpose_justification_prompt: "",
-  };
-  assert.deepEqual(
-    schemaReceipt(next, new Set(Object.keys(next).slice(2)), ["masked_token"]),
-    {
-      unknown: [
-        ["REDACTED", "number"],
-        ["type_value", "null"],
-      ],
-      controls: [
-        ["connection_rules", "empty-object"],
-        ["approval_groups", "empty-array"],
-        ["purpose_justification_prompt", "empty-string"],
-      ],
-    },
+  assert.throws(() =>
+    preserveIntent({ ...env, GITHUB_REF_PROTECTED: "false" }, event),
   );
-});
-
-test("failed or unmatched scope never yields even an encrypted report", async () => {
-  const { env, event } = receiptFixture();
-  const f = await bound();
-  Object.assign(f.env, env, {
-    ACCESS_MODE: "compare",
-    ACCESS_EXPECTED_JSON: JSON.stringify(f.expected),
-  });
-  await assert.rejects(diagnose(f.env, event, base, () => ({ status: 503 })));
-  f.expected.application_id = id(8);
-  f.env.ACCESS_EXPECTED_JSON = JSON.stringify(f.expected);
-  const responses = [f.apps, f.app, f.policy];
-  await assert.rejects(
-    diagnose(f.env, event, base, async () => ({
-      status: 200,
-      json: () => ({
-        success: true,
-        errors: [],
-        result: responses.shift(),
-        result_info: f.info,
-      }),
-    })),
+  assert.throws(() =>
+    preserveIntent(env, {
+      ...event,
+      inputs: { ...event.inputs, operation: "preserve-production" },
+    }),
+  );
+  assert.equal(
+    preserveIntent(env, {
+      ...event,
+      inputs: {
+        ...event.inputs,
+        operation: "preserve-production",
+        approved_plan: full,
+      },
+    }).approved,
+    full,
   );
 });

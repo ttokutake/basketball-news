@@ -2,7 +2,14 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { audit } from "./audit.mjs";
-import { recipientKey, schemaReceipt, sealReceipt } from "./schema-receipt.mjs";
+import {
+  documentedConnectionRules,
+  fingerprint,
+  checked as guard,
+  preserve,
+  preserveIntent,
+  stageBackup,
+} from "./preserve.mjs";
 import { verified } from "./worker.mjs";
 
 const policyPath = "infra/access/policy.json";
@@ -37,9 +44,10 @@ export function intent(raw) {
   return duration;
 }
 
-function checkedOwnerMain(env, event) {
+export async function select(env, event, base, request = fetch) {
+  const sha = env.GITHUB_SHA;
   check(
-    /^[a-f0-9]{40}$/.test(env.GITHUB_SHA) &&
+    /^[a-f0-9]{40}$/.test(sha) &&
       env.GITHUB_RUN_ATTEMPT === "1" &&
       env.GITHUB_REPOSITORY === repo &&
       env.GITHUB_REF === "refs/heads/main" &&
@@ -48,27 +56,9 @@ function checkedOwnerMain(env, event) {
       env.GITHUB_ACTOR === "ttokutake" &&
       env.GITHUB_TRIGGERING_ACTOR === env.GITHUB_ACTOR &&
       event.repository.id === repoId &&
-      event.repository.default_branch === "main",
+      event.repository.default_branch === "main" &&
+      env.GH_TOKEN,
   );
-}
-
-export function diagnosticRecipient(env, event) {
-  checkedOwnerMain(env, event);
-  const key = event.inputs?.recipient ?? "";
-  const revision = event.inputs?.revision ?? "";
-  if (!key && !revision) return null;
-  check(
-    env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
-      revision === env.GITHUB_SHA,
-  );
-  recipientKey(key);
-  return key;
-}
-
-export async function select(env, event, base, request = fetch) {
-  const sha = env.GITHUB_SHA;
-  diagnosticRecipient(env, event);
-  check(env.GH_TOKEN);
   async function get(path) {
     const response = await request(
       `https://api.github.com/repos/${repo}/${path}`,
@@ -82,6 +72,7 @@ export async function select(env, event, base, request = fetch) {
     check(response.status === 200);
     return response.json();
   }
+  preserveIntent(env, event);
   const current = intent(base);
   check((await get("commits/main")).sha === sha);
   if (env.GITHUB_EVENT_NAME === "workflow_dispatch") return current;
@@ -170,7 +161,10 @@ function classifyAccount(value, account) {
 }
 
 function unknownFieldCodes(policy, account) {
-  const names = Object.keys(policy).filter((key) => !known.has(key));
+  // 'uid' is checked separately against the already-validated canonical ID.
+  const names = Object.keys(policy).filter(
+    (key) => key !== "uid" && !known.has(key),
+  );
   if (!names.length) return [];
   const codes = ["UNKNOWN_FIELDS"];
   let other = names.length;
@@ -196,6 +190,14 @@ function compare(policy, bindings, current, proposed, account) {
   const issues = [];
   if (!live) issues.push("SESSION_UNPROVEN");
   if ("mfa_config" in policy) issues.push("MFA_PRESENT");
+  // The audit has already matched policy.id to the reviewed expected ID,
+  // including both app bindings. A response UID must not redirect the target.
+  if (
+    [policy, ...bindings].some(
+      (entry) => Object.hasOwn(entry, "uid") && entry.uid !== policy.id,
+    )
+  )
+    issues.push("POLICY_UID_MISMATCH");
   issues.push(...unknownFieldCodes(policy, account));
   if (
     "connection_rules" in policy ||
@@ -204,6 +206,12 @@ function compare(policy, bindings, current, proposed, account) {
       policy.purpose_justification_prompt !== "")
   )
     issues.push("OTHER_CONTROLS");
+  if (Object.hasOwn(policy, "connection_rules"))
+    issues.push(
+      documentedConnectionRules(policy.connection_rules)
+        ? "CONNECTION_RULES_SCHEMA_MATCH"
+        : "CONNECTION_RULES_SCHEMA_UNSUPPORTED",
+    );
   if (
     bindings.some((binding) =>
       [
@@ -226,7 +234,7 @@ function compare(policy, bindings, current, proposed, account) {
   return next === live ? "PLAN: PIN_ONLY" : "PLAN: SHORTEN_ONLY";
 }
 
-export async function plan(env, base, proposed, request = fetch, capture) {
+export async function plan(env, base, proposed, request = fetch) {
   try {
     const current = intent(base);
     check(
@@ -234,39 +242,123 @@ export async function plan(env, base, proposed, request = fetch, capture) {
         env.ACCESS_MODE === "compare" &&
         verified(env, JSON.parse(env.ACCESS_EXPECTED_JSON)),
     );
-    return await audit(env, request, (policy, bindings) => {
-      const result = compare(
-        policy,
-        bindings,
-        current,
-        proposed,
-        env.ACCESS_ACCOUNT_ID,
-      );
-      if (capture && /^STOP:.*(?:UNKNOWN_FIELDS|OTHER_CONTROLS)/.test(result))
-        capture(
-          schemaReceipt(policy, known, [
-            env.ACCESS_ACCOUNT_ID,
-            env.ACCESS_OWNER_EMAIL,
-            env.CLOUDFLARE_ACCESS_READ_TOKEN,
-          ]),
-        );
-      return result;
-    });
+    return await audit(env, request, (policy, bindings) =>
+      compare(policy, bindings, current, proposed, env.ACCESS_ACCOUNT_ID),
+    );
   } catch {
     return "STOP: PLAN_INPUT";
   }
 }
 
-export async function diagnose(env, event, base, request = fetch) {
-  const key = diagnosticRecipient(env, event);
-  check(key);
-  let report;
-  const current = intent(base);
-  await plan(env, base, current, request, (value) => {
-    report = value;
+async function denyUnauthenticated(host, request = fetch) {
+  guard(
+    typeof host === "string" &&
+      /^basketball-news\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/.test(
+        host,
+      ),
+  );
+  for (const path of ["/", "/api/news"]) {
+    const response = await request(`https://${host}${path}`, {
+      method: "GET",
+      redirect: "manual",
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+    });
+    guard([302, 303, 307, 308].includes(response.status));
+    const location = new URL(response.headers.get("Location"));
+    guard(
+      location.protocol === "https:" &&
+        !location.port &&
+        !location.username &&
+        !location.password &&
+        /^[a-z0-9][a-z0-9-]*\.cloudflareaccess\.com$/.test(location.hostname) &&
+        location.pathname.startsWith("/cdn-cgi/access/login/"),
+    );
+  }
+}
+
+async function checkedSnapshot(env, event, base, request = fetch) {
+  const operation = preserveIntent(env, event);
+  guard(
+    operation && intent(base) === "preserve" && env.ACCESS_MODE === "compare",
+  );
+  const expected = JSON.parse(env.ACCESS_EXPECTED_JSON);
+  guard(
+    verified(env, expected) &&
+      operation.scope.account === env.ACCESS_ACCOUNT_ID &&
+      operation.scope.policy === expected.policy_id,
+  );
+  let proof;
+  await audit(env, request, (policy, bindings) => {
+    guard(
+      !bindings.some(
+        (binding) => Object.hasOwn(binding, "uid") && binding.uid !== policy.id,
+      ),
+    );
+    proof = fingerprint(operation.scope, policy);
+    return "MATCH: read fingerprint only";
   });
-  check(report);
-  return sealReceipt(key, env.GITHUB_SHA, env.GITHUB_RUN_ID, report);
+  guard(proof);
+  await denyUnauthenticated(expected.hostname, request);
+  return { operation, proof };
+}
+
+async function preserveCli(command, env, event, base) {
+  const confirmMain = async () => {
+    guard((await select(env, event, base)) === "preserve");
+  };
+  const operation = preserveIntent(env, event);
+  guard(operation);
+  const path = join(env.RUNNER_TEMP, "access-rollback.sealed");
+  if (command === "--preserve-preflight" || command === "--preserve-post") {
+    if (command === "--preserve-preflight") await confirmMain();
+    const { proof } = await checkedSnapshot(env, event, base);
+    if (command === "--preserve-post") {
+      guard(
+        operation.mode === "preserve-production" &&
+          proof.stable === env.STABLE_EXPECTED,
+      );
+      console.log("MATCH: READ BACK AND UNAUTHENTICATED DENIAL");
+    } else {
+      if (operation.mode === "preserve-production")
+        guard(proof.full === operation.approved);
+      appendFileSync(
+        env.GITHUB_OUTPUT,
+        `full=${proof.full}\nstable=${proof.stable}\n`,
+      );
+      console.log(
+        operation.mode === "inspect-production"
+          ? `READ ONLY: ${proof.full}`
+          : "MATCH: AUTHORIZED READ PLAN",
+      );
+    }
+    return;
+  }
+  guard(
+    operation.mode === "preserve-production" &&
+      operation.approved === env.FULL_EXPECTED,
+  );
+  if (command === "--stage-backup") {
+    await confirmMain();
+    const sealed = await stageBackup(
+      operation.scope,
+      env.CLOUDFLARE_ACCESS_WRITE_TOKEN,
+      env.FULL_EXPECTED,
+    );
+    writeFileSync(path, sealed, { flag: "wx", mode: 0o600 });
+    console.log("READY: ENCRYPTED RESTORE BODY");
+  } else {
+    guard(command === "--one-put");
+    const result = await preserve(
+      operation.scope,
+      env.CLOUDFLARE_ACCESS_WRITE_TOKEN,
+      env.FULL_EXPECTED,
+      readFileSync(path),
+      confirmMain,
+    );
+    console.log(result);
+    if (!result.startsWith("MATCH:")) process.exitCode = 1;
+  }
 }
 
 if (import.meta.main) {
@@ -275,14 +367,20 @@ if (import.meta.main) {
     const base = readFileSync(policyPath, "utf8");
     if (process.argv[2] === "--check") {
       intent(base);
-    } else if (process.argv[2] === "--seal-schema") {
-      const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-      const sealed = await diagnose(env, event, base);
-      writeFileSync(join(env.RUNNER_TEMP, "access-schema.sealed"), sealed, {
-        flag: "wx",
-        mode: 0o600,
-      });
-      console.log("SEALED: schema diagnostic only; no write");
+    } else if (
+      [
+        "--preserve-preflight",
+        "--preserve-post",
+        "--stage-backup",
+        "--one-put",
+      ].includes(process.argv[2])
+    ) {
+      await preserveCli(
+        process.argv[2],
+        env,
+        JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")),
+        base,
+      );
     } else if (process.argv[2] === "--plan") {
       const result = await plan(env, base, env.PROPOSAL);
       console.log(result);
