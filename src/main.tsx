@@ -16,6 +16,7 @@ import {
 } from "./news";
 import { decodeArticle } from "./rss-content";
 import {
+  LanguageControl,
   TranslatedText,
   TranslationProvider,
   useTranslationAvailable,
@@ -87,7 +88,7 @@ function RequestStatus({
 }) {
   if (status === "ready") return null;
   if (status === "source-only")
-    return <p role="status">この配信元の記事本文は原文リンクから読めます。</p>;
+    return <p role="status">記事の本文は配信元で読めます。</p>;
   if (status === "error") {
     return (
       <p role="status">
@@ -176,20 +177,6 @@ function HeadlineThumbnail({ url }: { url?: string }) {
   );
 }
 
-function TranslationToggle({
-  showOriginal,
-  onToggle,
-}: {
-  showOriginal: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button type="button" onClick={onToggle}>
-      {showOriginal ? "日本語で表示" : "原文を表示"}
-    </button>
-  );
-}
-
 function ArticleView({ item }: { item: Headline }) {
   const [showOriginal, setShowOriginal] = useState(false);
   const canTranslate = useTranslationAvailable() && item.language === "en";
@@ -212,10 +199,11 @@ function ArticleView({ item }: { item: Headline }) {
       <h2>
         <TranslatedText text={item.title} enabled={translate} />
       </h2>
-      {canTranslate && (
-        <TranslationToggle
-          showOriginal={showOriginal}
-          onToggle={() => setShowOriginal((original) => !original)}
+      {item.language === "en" && (
+        <LanguageControl
+          article
+          original={showOriginal}
+          onChange={setShowOriginal}
         />
       )}
       <Metadata item={item} />
@@ -240,7 +228,9 @@ function ArticleView({ item }: { item: Headline }) {
         </p>
       ))}
       <footer>
-        <a href={item.url}>原文を読む</a>
+        <a href={item.url}>
+          配信元で記事を読む <span aria-hidden="true">↗</span>
+        </a>
       </footer>
     </article>
   );
@@ -479,13 +469,7 @@ function App() {
         <ArticleView key={article.id} item={article} />
       ) : (
         <>
-          {canTranslate && (
-            <TranslationToggle
-              showOriginal={showOriginal}
-              onToggle={() => setShowOriginal((original) => !original)}
-            />
-          )}
-
+          <LanguageControl original={showOriginal} onChange={setShowOriginal} />
           <NewsView
             onHead={rememberHead}
             alignment={alignment}

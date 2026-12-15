@@ -39,10 +39,9 @@ test("opens and refreshes an in-app article at mobile width", async ({
     )
     .toBeGreaterThan(0);
   await expect(page.getByText("チームは残り時間を守り切った。")).toBeVisible();
-  await expect(page.getByRole("link", { name: "原文を読む" })).toHaveAttribute(
-    "href",
-    "https://example.com/nba",
-  );
+  await expect(
+    page.getByRole("link", { name: "配信元で記事を読む" }),
+  ).toHaveAttribute("href", "https://example.com/nba");
   await page.goBack();
   await nba.click();
   await expect(page.getByText("チームは残り時間を守り切った。")).toBeVisible();
@@ -193,89 +192,134 @@ test("downloads only visible thumbnails and always shows an article image", asyn
     .toBeGreaterThan(0);
 });
 
-test("translates English RSS on demand and preserves the source text", async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(globalThis, "Translator", {
-      configurable: true,
-      value: {
-        availability: async () => "downloadable",
-        create: async () => {
-          if (!navigator.userActivation.isActive)
-            throw new Error("Activation required");
-          return {
-            translate: async (text: string) => {
-              if (text === "The next game is on Tuesday.") {
-                throw new Error("Translation unavailable");
-              }
-              return text === "The home team wins"
-                ? "ホームチームが勝利"
-                : "第4クォーターで逆転した。";
-            },
-          };
-        },
-      },
-    });
-  });
-  const item = {
-    id: "demo-nba",
-    title: "The home team wins",
-    publisher: "Example",
-    publishedAt: "2026-12-09T02:00:00Z",
-    url: "https://example.com/nba",
-  };
-  await page.route("**/api/news", (route) =>
-    route.fulfill({
-      json: {
-        unavailable: [],
-        items: [
-          { ...item, league: "NBA", language: "en" },
-          {
-            ...item,
-            id: "demo-b",
-            league: "Bリーグ",
-            title: "国内リーグの試合結果",
+const touchTest = test.extend({ hasTouch: true });
+touchTest(
+  "translates English RSS on demand and preserves the source text",
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.addInitScript(() => {
+      let first = true;
+      Object.defineProperty(globalThis, "Translator", {
+        configurable: true,
+        value: {
+          availability: async () => "downloadable",
+          create: async () => {
+            if (!navigator.userActivation.isActive)
+              throw new Error("Activation required");
+            if (first) {
+              first = false;
+              await new Promise((resolve) =>
+                window.addEventListener("fail-download", resolve, {
+                  once: true,
+                }),
+              );
+              throw new Error("Download failed");
+            }
+            return {
+              translate: async (text: string) => {
+                if (text === "The next game is on Tuesday.") {
+                  throw new Error("Translation unavailable");
+                }
+                return text === "The home team wins"
+                  ? "ホームチームが勝利"
+                  : "第4クォーターで逆転した。";
+              },
+            };
           },
-        ],
-      },
-    }),
-  );
-  await page.route("**/api/articles/demo-nba", (route) =>
-    route.fulfill({
-      json: {
-        paragraphs: [
-          "They took the lead in the fourth quarter.",
-          "The next game is on Tuesday.",
-        ],
-      },
-    }),
+        },
+      });
+    });
+    const item = {
+      id: "demo-nba",
+      title: "The home team wins",
+      publisher: "Example",
+      publishedAt: "2026-12-09T02:00:00Z",
+      url: "https://example.com/nba",
+    };
+    await page.route("**/api/news", (route) =>
+      route.fulfill({
+        json: {
+          unavailable: [],
+          items: [
+            { ...item, league: "NBA", language: "en" },
+            {
+              ...item,
+              id: "demo-b",
+              league: "Bリーグ",
+              title: "国内リーグの試合結果",
+            },
+          ],
+        },
+      }),
+    );
+    await page.route("**/api/articles/demo-nba", (route) =>
+      route.fulfill({
+        json: {
+          paragraphs: [
+            "They took the lead in the fourth quarter.",
+            "The next game is on Tuesday.",
+          ],
+        },
+      }),
+    );
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: item.title })).toBeVisible();
+    const menu = page.getByRole("combobox", { name: "英語記事の表示言語" });
+    await expect(menu).toHaveValue("en");
+    expect((await menu.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await menu.press("Home");
+    await expect(page.getByText("翻訳を準備中…")).toBeVisible();
+    await expect(menu).toBeDisabled();
+    await page.evaluate(() => window.dispatchEvent(new Event("fail-download")));
+    await expect(page.getByText(/翻訳を開始できませんでした/)).toBeVisible();
+    await expect(page.getByRole("button", { name: item.title })).toBeVisible();
+    await expect(menu).toHaveValue("en");
+    await menu.press("Home");
+    await expect(menu).toHaveValue("ja");
+    await expect(
+      page.getByRole("button", { name: "国内リーグの試合結果" }),
+    ).toBeVisible();
+    const translatedHeadline = page.getByRole("button", {
+      name: "ホームチームが勝利",
+    });
+    await expect(translatedHeadline).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "翻訳をリセット" }),
+    ).toHaveCount(0);
+    await menu.press("End");
+    await expect(page.getByRole("button", { name: item.title })).toBeVisible();
+    await menu.selectOption("ja");
+    await translatedHeadline.tap();
+    await expect(
+      page.getByRole("heading", { name: "ホームチームが勝利" }),
+    ).toBeVisible();
+    await expect(page.getByText("第4クォーターで逆転した。")).toBeVisible();
+    await expect(page.getByText("The next game is on Tuesday.")).toBeVisible();
+    await page.getByRole("button", { name: "英語に切り替え" }).tap();
+    await expect(page.getByRole("heading", { name: item.title })).toBeVisible();
+    await expect(
+      page.getByText("They took the lead in the fourth quarter."),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "日本語に切り替え" }).press("Enter");
+    await expect(
+      page.getByRole("heading", { name: "ホームチームが勝利" }),
+    ).toBeVisible();
+    await page.goBack();
+    await expect(menu).toHaveValue("ja");
+    await page.getByRole("button", { name: "国内リーグの試合結果" }).tap();
+    await expect(
+      page.getByRole("heading", { name: "国内リーグの試合結果" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: /に切り替え/ })).toHaveCount(
+      0,
+    );
+  },
+);
+test("hides translation when unavailable", async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(globalThis, "Translator", { value: undefined }),
   );
   await page.goto("/");
-  await expect(page.getByRole("button", { name: item.title })).toBeVisible();
-  await page.getByRole("button", { name: "日本語翻訳を有効にする" }).click();
-  await expect(
-    page.getByRole("button", { name: "国内リーグの試合結果" }),
-  ).toBeVisible();
-  const translatedHeadline = page.getByRole("button", {
-    name: "ホームチームが勝利",
-  });
-  await expect(translatedHeadline).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "翻訳をリセット" }),
-  ).toHaveCount(0);
-  await page.getByRole("button", { name: "原文を表示" }).click();
-  await expect(page.getByRole("button", { name: item.title })).toBeVisible();
-  await page.getByRole("button", { name: "日本語で表示" }).click();
-  await translatedHeadline.click();
-  await expect(
-    page.getByRole("heading", { name: "ホームチームが勝利" }),
-  ).toBeVisible();
-  await expect(page.getByText("第4クォーターで逆転した。")).toBeVisible();
-  await expect(page.getByText("The next game is on Tuesday.")).toBeVisible();
-  await page.getByRole("button", { name: "原文を表示" }).click();
-  await expect(page.getByRole("heading", { name: item.title })).toBeVisible();
-  await expect(
-    page.getByText("They took the lead in the fourth quarter."),
-  ).toBeVisible();
+  await expect(page.getByText("若手ガードが終盤に連続得点")).toBeVisible();
+  await expect(page.getByRole("combobox")).toHaveCount(0);
 });
