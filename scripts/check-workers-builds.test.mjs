@@ -369,8 +369,10 @@ test("only a protected main plan can forward the exact unmasked Worker tag", asy
     { GITHUB_ENV: "" },
   ]) {
     assert.equal(
-      await workerIdentity("--verify-plan-worker", { ...plan, ...override }, () =>
-        assert.fail("untrusted context must not call the API"),
+      await workerIdentity(
+        "--verify-plan-worker",
+        { ...plan, ...override },
+        () => assert.fail("untrusted context must not call the API"),
       ),
       undefined,
     );
