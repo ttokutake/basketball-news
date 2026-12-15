@@ -451,7 +451,7 @@ test("scope reports fixed final-check reasons without resolved values", async ()
       },
     ],
     [
-      "POLICY_FILTERS",
+      "POLICY_FILTERS_REQUIRE_MISSING_EXCLUDE_EMPTY",
       (f) => {
         delete f.policy.require;
       },
@@ -468,6 +468,38 @@ test("scope reports fixed final-check reasons without resolved values", async ()
     change(f);
     assert.equal(await f.run(), `STOP: ${code}`);
     assert.equal(f.calls.length, 3);
+  }
+});
+
+test("scope classifies both filter fields and rejects every nonempty shape", async () => {
+  const states = {
+    MISSING: undefined,
+    NULL: null,
+    TYPE: { private: "Never printed" },
+    NONEMPTY: [{ private: "Never printed" }],
+    EMPTY: [],
+  };
+  for (const [requireShape, requireValue] of Object.entries(states)) {
+    for (const [excludeShape, excludeValue] of Object.entries(states)) {
+      const f = scope();
+      for (const [key, value] of [
+        ["require", requireValue],
+        ["exclude", excludeValue],
+      ]) {
+        if (value === undefined) delete f.policy[key];
+        else f.policy[key] = value;
+      }
+      const result = await f.run();
+      if (requireShape === "EMPTY" && excludeShape === "EMPTY") {
+        assert.match(result, /^SCOPE OK:/);
+      } else {
+        assert.equal(
+          result,
+          `STOP: POLICY_FILTERS_REQUIRE_${requireShape}_EXCLUDE_${excludeShape}`,
+        );
+      }
+      assert.equal(f.calls.length, 3);
+    }
   }
 });
 
