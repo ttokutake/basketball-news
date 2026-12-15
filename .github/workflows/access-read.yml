@@ -20,6 +20,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.repository == 'ttokutake/basketball-news' &&
+      github.actor == 'ttokutake' && github.actor_id == '8026028' &&
+      github.triggering_actor == github.actor &&
       github.event.repository.default_branch == 'main' &&
       github.ref == 'refs/heads/main' && github.ref_protected && inputs.reviewed
     environment: cloudflare-access-read
