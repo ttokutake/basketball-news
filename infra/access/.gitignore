@@ -1,0 +1,6 @@
+*
+!.gitignore
+!audit.mjs
+!audit.test.mjs
+!README.md
+!expected.example.json

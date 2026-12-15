@@ -1,0 +1,13 @@
+{
+  "application_id": null,
+  "policy_id": null,
+  "google_idp_id": null,
+  "app_name": null,
+  "policy_name": null,
+  "worker_id": null,
+  "hostname": null,
+  "path": null,
+  "auto_redirect": null,
+  "precedence": null,
+  "session_duration": null
+}
