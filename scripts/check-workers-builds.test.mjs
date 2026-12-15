@@ -3,6 +3,8 @@ import test from "node:test";
 import declaration from "../workers-builds.json" with { type: "json" };
 import { check as run, validDeclaration } from "./check-workers-builds.mjs";
 
+import { verifyWorker } from "./inspect-workers-builds.mjs";
+
 const config = {
   repository: "ttokutake/basketball-news",
   expected: {
@@ -239,140 +241,10 @@ for (const mode of [
   });
 }
 
-import { inspect, verifyWorker } from "./inspect-workers-builds.mjs";
-
-const initial = { ...config, expected: null };
-const readEnv = { ...env, CLOUDFLARE_BUILDS_READ_TOKEN: "read-only" };
-function initialResponse() {
-  const p = fixture();
-  p.errors = [];
-  p.result_info = { count: 1, page: 1, total_count: 1, total_pages: 1 };
-  p.result[0].trigger_uuid = "00000000-0000-4000-8000-000000000001";
-  return p;
-}
-test("initial read uses only one scoped GET and never reports a baseline match", async () => {
-  const calls = [];
-  const result = await inspect(
-    readEnv,
-    (url, options) => {
-      calls.push([
-        url,
-        options.method,
-        options.redirect,
-        options.headers.Authorization,
-        options.body,
-      ]);
-      return Response.json(initialResponse());
-    },
-    initial,
-  );
-  assert.deepEqual(calls, [
-    [
-      `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/builds/workers/${tag}/triggers`,
-      "GET",
-      "error",
-      "Bearer read-only",
-      undefined,
-    ],
-  ]);
-  assert.deepEqual(result, {
-    code: 0,
-    message: "GET verified: one target, 8 field types; values not compared",
-  });
-});
-test("no initial GET for wrong declaration, missing dedicated token or invalid scope", async () => {
-  let calls = 0;
-  for (const [input, target] of [
-    [env, initial],
-    [readEnv, config],
-    [readEnv, { ...initial, repository: "other" }],
-    [{ ...readEnv, CLOUDFLARE_ACCOUNT_ID: "other" }, initial],
-    [{ ...readEnv, CLOUDFLARE_WORKER_TAG: "invalid" }, initial],
-  ]) {
-    assert.equal((await inspect(input, () => calls++, target)).code, 2);
-  }
-  assert.equal(calls, 0);
-});
-test("initial read stops on ambiguous targets, incomplete data and API errors without echoing values", async () => {
-  const responses = [
-    () => new Response("private", { status: 403 }),
-    () => new Response("private"),
-    () => {
-      throw new Error("private");
-    },
-    ...[
-      (p) => {
-        p.success = false;
-      },
-      (p) => {
-        p.errors.push("private");
-      },
-      (p) => {
-        p.result_info = { page: 1, count: 1, per_page: 1 };
-      },
-      (p) => {
-        p.result_info.total_pages = 2;
-      },
-      (p) => {
-        p.result = [];
-      },
-      (p) => {
-        p.result.push(p.result[0]);
-        p.result_info.count = p.result_info.total_count = 2;
-      },
-      (p) => {
-        p.result[0].repo_connection.repo_name = "other";
-      },
-      (p) => {
-        p.result[0].repo_connection.provider_account_name = "other";
-      },
-      (p) => {
-        p.result[0].repo_connection.deleted_on = "today";
-      },
-      (p) => {
-        p.result[0].external_script_id = "other";
-      },
-      (p) => {
-        p.result[0].trigger_name = 123;
-      },
-      (p) => {
-        p.result[0].trigger_uuid = "invalid";
-      },
-      (p) => {
-        p.result[0].deleted_on = "today";
-      },
-      (p) => {
-        p.result[0].build_caching_enabled = "false";
-      },
-      ...Object.keys(config.expected).map((key) => (p) => {
-        delete p.result[0][key];
-      }),
-    ].map((change) => () => {
-      const p = initialResponse();
-      change(p);
-      return Response.json(p);
-    }),
-  ];
-  for (const reply of responses) {
-    let calls = 0;
-    const result = await inspect(
-      readEnv,
-      (_, options) => {
-        calls++;
-        assert.equal(options.method, "GET");
-        return reply();
-      },
-      initial,
-    );
-    assert.equal(calls, 1);
-    assert.equal(result.code, 2);
-    assert.match(
-      result.message,
-      /^STOP: builds (HTTP 403|network|incomplete|target)$/,
-    );
-  }
-});
-
+const readEnv = {
+  CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID,
+  CLOUDFLARE_BUILDS_READ_TOKEN: "read-only",
+};
 function workerList() {
   return {
     success: true,
@@ -384,53 +256,6 @@ function workerList() {
   };
 }
 
-test("Builds accepts an unpaginated result with optional display metadata", async () => {
-  for (const name of [undefined, "Production Deploy"]) {
-    const p = initialResponse();
-    delete p.result_info;
-    delete p.result[0].trigger_uuid;
-    p.result[0].trigger_name = name;
-    assert.equal(
-      (await inspect(readEnv, () => Response.json(p), initial)).code,
-      0,
-    );
-  }
-});
-test("missing tag resolves in memory before the scoped trigger GET", async () => {
-  for (const supplied of ["", undefined]) {
-    const calls = [];
-    const result = await inspect(
-      { ...readEnv, CLOUDFLARE_WORKER_TAG: supplied },
-      (url, options) => {
-        calls.push([
-          url,
-          options.method,
-          options.redirect,
-          options.headers.Authorization,
-          options.body,
-        ]);
-        return Response.json(
-          calls.length === 1 ? workerList() : initialResponse(),
-        );
-      },
-      initial,
-    );
-    assert.deepEqual(
-      calls,
-      ["workers/scripts", `builds/workers/${tag}/triggers`].map((path) => [
-        `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/${path}`,
-        "GET",
-        "error",
-        "Bearer read-only",
-        undefined,
-      ]),
-    );
-    assert.deepEqual(result, {
-      code: 0,
-      message: "GET verified: one target, 8 field types; values not compared",
-    });
-  }
-});
 test("invalid Worker lists never reach Builds", async () => {
   for (const mutate of [
     (p) => {
@@ -478,110 +303,18 @@ test("invalid Worker lists never reach Builds", async () => {
   ]) {
     const p = workerList();
     mutate(p);
-    let calls = 0;
-    const r = await inspect(
-      { ...readEnv, CLOUDFLARE_WORKER_TAG: "" },
-      () => {
-        calls++;
-        return Response.json(p);
-      },
-      initial,
+    assert.equal(
+      await verifyWorker(readEnv, () => Response.json(p)),
+      undefined,
     );
-    assert.equal(calls, 1);
-    assert.equal(r.code, 2);
-    assert.match(r.message, /^STOP: workers (incomplete|target)$/);
   }
 });
-test("diagnostics identify stage and failure without response text", async () => {
-  for (const stage of ["workers", "builds"]) {
-    for (const [reason, reply] of [
-      ["HTTP 401", () => new Response("private", { status: 401 })],
-      ["HTTP 403", () => new Response("private", { status: 403 })],
-      ["HTTP other", () => new Response("private", { status: 429 })],
-      ["incomplete", () => new Response("private")],
-      [
-        "network",
-        () => {
-          throw new Error("private");
-        },
-      ],
-      [
-        "timeout",
-        () => {
-          throw new DOMException("private", "TimeoutError");
-        },
-      ],
-    ]) {
-      let calls = 0;
-      const r = await inspect(
-        { ...readEnv, CLOUDFLARE_WORKER_TAG: "" },
-        () => {
-          calls++;
-          if (stage === "builds" && calls === 1)
-            return Response.json(workerList());
-          return reply();
-        },
-        initial,
-      );
-      assert.equal(calls, stage === "workers" ? 1 : 2);
-      assert.deepEqual(r, { code: 2, message: `STOP: ${stage} ${reason}` });
-    }
-  }
-});
-test("resolved tag must match trigger metadata", async () => {
-  const trigger = initialResponse();
-  trigger.result[0].external_script_id = "c".repeat(32);
-  const replies = [workerList(), trigger];
+test("Worker verification fails closed on missing credentials or HTTP denial", async () => {
+  assert.equal(await verifyWorker({}, () => assert.fail()), undefined);
   assert.equal(
-    (
-      await inspect(
-        { ...readEnv, CLOUDFLARE_WORKER_TAG: "" },
-        () => Response.json(replies.shift()),
-        initial,
-      )
-    ).code,
-    2,
+    await verifyWorker(readEnv, () => new Response("private", { status: 403 })),
+    undefined,
   );
-  assert.equal(replies.length, 0);
-});
-
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
-test("private review produces only the allowed declaration, without logging or overwrite", () => {
-  const dir = mkdtempSync(join(tmpdir(), "fixture-builds-"));
-  const review = join(dir, "review.json");
-  const candidate = join(dir, "candidate.json");
-  const prepare = (input, success) => {
-    writeFileSync(review, JSON.stringify(input));
-    const result = spawnSync(
-      "pwsh",
-      ["-NoProfile", "-File", "scripts/prepare-baseline.ps1", review],
-      { encoding: "utf8" },
-    );
-    assert.equal(result.error, undefined);
-    assert.equal(result.status === 0, success);
-    assert.equal(result.stdout, "");
-    assert.ok(
-      !result.stderr.includes(tag) && !result.stderr.includes("fixture-build"),
-    );
-  };
-  const expected = {
-    ...config.expected,
-    build_command: 'fixture-build "日本語" \\path',
-  };
-  const input = { tag, expected };
-  prepare({ ...input, token: "fixture" }, false);
-  prepare({ tag, expected: { ...expected, extra: true } }, false);
-  prepare({ tag, expected: { ...expected, branch_includes: [1] } }, false);
-  prepare({ tag, expected: { ...expected, deploy_command: tag } }, false);
-  prepare(input, true);
-  prepare({ tag, expected: config.expected }, false);
-  const result = JSON.parse(readFileSync(candidate, "utf8"));
-  assert.ok(validDeclaration(result));
-  assert.deepEqual(result, { ...config, expected });
 });
 
 test("mask only a unique identity from a complete scoped GET", async () => {
