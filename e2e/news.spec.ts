@@ -323,3 +323,42 @@ test("hides translation when unavailable", async ({ page }) => {
   await expect(page.getByText("若手ガードが終盤に連続得点")).toBeVisible();
   await expect(page.getByRole("combobox")).toHaveCount(0);
 });
+
+test("uses an installed translator automatically and keeps the publisher link separate", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(globalThis, "Translator", {
+      value: {
+        availability: async () => "available",
+        create: async () => ({
+          translate: async (text: string) => `訳文 ${text}`,
+        }),
+      },
+    }),
+  );
+  const item = {
+    id: "demo-nba",
+    title: "Home win",
+    league: "NBA",
+    language: "en",
+    publisher: "Example",
+    publishedAt: "2026-12-09T02:00:00Z",
+    url: "https://example.com/nba",
+  };
+  await page.route("**/api/news", (route) =>
+    route.fulfill({ json: { items: [item], unavailable: [] } }),
+  );
+  await page.goto("/");
+  await expect(
+    page.getByRole("combobox", { name: "英語記事の表示言語" }),
+  ).toHaveValue("ja");
+  await page.getByRole("button", { name: "訳文 Home win" }).click();
+  const link = page.getByRole("link", { name: "配信元で記事を読む" });
+  await expect(link).toHaveAttribute("href", item.url);
+  await page.getByRole("button", { name: "英語に切り替え" }).click();
+  await expect(
+    page.getByRole("heading", { name: item.title, exact: true }),
+  ).toBeVisible();
+  await expect(link).toHaveAttribute("href", item.url);
+});
