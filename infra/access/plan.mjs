@@ -1,6 +1,8 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { audit } from "./audit.mjs";
+import { recipientKey, schemaReceipt, sealReceipt } from "./schema-receipt.mjs";
 import { verified } from "./worker.mjs";
 
 const policyPath = "infra/access/policy.json";
@@ -35,10 +37,9 @@ export function intent(raw) {
   return duration;
 }
 
-export async function select(env, event, base, request = fetch) {
-  const sha = env.GITHUB_SHA;
+function checkedOwnerMain(env, event) {
   check(
-    /^[a-f0-9]{40}$/.test(sha) &&
+    /^[a-f0-9]{40}$/.test(env.GITHUB_SHA) &&
       env.GITHUB_RUN_ATTEMPT === "1" &&
       env.GITHUB_REPOSITORY === repo &&
       env.GITHUB_REF === "refs/heads/main" &&
@@ -47,9 +48,27 @@ export async function select(env, event, base, request = fetch) {
       env.GITHUB_ACTOR === "ttokutake" &&
       env.GITHUB_TRIGGERING_ACTOR === env.GITHUB_ACTOR &&
       event.repository.id === repoId &&
-      event.repository.default_branch === "main" &&
-      env.GH_TOKEN,
+      event.repository.default_branch === "main",
   );
+}
+
+export function diagnosticRecipient(env, event) {
+  checkedOwnerMain(env, event);
+  const key = event.inputs?.recipient ?? "";
+  const revision = event.inputs?.revision ?? "";
+  if (!key && !revision) return null;
+  check(
+    env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      revision === env.GITHUB_SHA,
+  );
+  recipientKey(key);
+  return key;
+}
+
+export async function select(env, event, base, request = fetch) {
+  const sha = env.GITHUB_SHA;
+  diagnosticRecipient(env, event);
+  check(env.GH_TOKEN);
   async function get(path) {
     const response = await request(
       `https://api.github.com/repos/${repo}/${path}`,
@@ -207,7 +226,7 @@ function compare(policy, bindings, current, proposed, account) {
   return next === live ? "PLAN: PIN_ONLY" : "PLAN: SHORTEN_ONLY";
 }
 
-export async function plan(env, base, proposed, request = fetch) {
+export async function plan(env, base, proposed, request = fetch, capture) {
   try {
     const current = intent(base);
     check(
@@ -215,12 +234,39 @@ export async function plan(env, base, proposed, request = fetch) {
         env.ACCESS_MODE === "compare" &&
         verified(env, JSON.parse(env.ACCESS_EXPECTED_JSON)),
     );
-    return await audit(env, request, (policy, bindings) =>
-      compare(policy, bindings, current, proposed, env.ACCESS_ACCOUNT_ID),
-    );
+    return await audit(env, request, (policy, bindings) => {
+      const result = compare(
+        policy,
+        bindings,
+        current,
+        proposed,
+        env.ACCESS_ACCOUNT_ID,
+      );
+      if (capture && /^STOP:.*(?:UNKNOWN_FIELDS|OTHER_CONTROLS)/.test(result))
+        capture(
+          schemaReceipt(policy, known, [
+            env.ACCESS_ACCOUNT_ID,
+            env.ACCESS_OWNER_EMAIL,
+            env.CLOUDFLARE_ACCESS_READ_TOKEN,
+          ]),
+        );
+      return result;
+    });
   } catch {
     return "STOP: PLAN_INPUT";
   }
+}
+
+export async function diagnose(env, event, base, request = fetch) {
+  const key = diagnosticRecipient(env, event);
+  check(key);
+  let report;
+  const current = intent(base);
+  await plan(env, base, current, request, (value) => {
+    report = value;
+  });
+  check(report);
+  return sealReceipt(key, env.GITHUB_SHA, env.GITHUB_RUN_ID, report);
 }
 
 if (import.meta.main) {
@@ -229,6 +275,14 @@ if (import.meta.main) {
     const base = readFileSync(policyPath, "utf8");
     if (process.argv[2] === "--check") {
       intent(base);
+    } else if (process.argv[2] === "--seal-schema") {
+      const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+      const sealed = await diagnose(env, event, base);
+      writeFileSync(join(env.RUNNER_TEMP, "access-schema.sealed"), sealed, {
+        flag: "wx",
+        mode: 0o600,
+      });
+      console.log("SEALED: schema diagnostic only; no write");
     } else if (process.argv[2] === "--plan") {
       const result = await plan(env, base, env.PROPOSAL);
       console.log(result);
