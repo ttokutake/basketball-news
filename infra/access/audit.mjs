@@ -94,6 +94,14 @@ function invalidPolicyShape(e) {
   return "POLICY_SHAPE";
 }
 
+function filterShape(policy, key) {
+  if (!Object.hasOwn(policy, key)) return "MISSING";
+  const value = policy[key];
+  if (value === null) return "NULL";
+  if (!Array.isArray(value)) return "TYPE";
+  return value.length === 0 && equal(value, []) ? "EMPTY" : "NONEMPTY";
+}
+
 function mismatch(app, policy, e, email, env) {
   const binding = one(app.policies);
   if (
@@ -131,8 +139,10 @@ function mismatch(app, policy, e, email, env) {
   if (policy.decision !== "allow") return "POLICY_DECISION";
   if (policy.reusable !== true || policy.app_count !== 1) return "POLICY_REUSE";
   if (!equal(policy.include, [{ email: { email } }])) return "POLICY_INCLUDE";
-  if (!equal(policy.require, []) || !equal(policy.exclude, []))
-    return "POLICY_FILTERS";
+  const requireShape = filterShape(policy, "require");
+  const excludeShape = filterShape(policy, "exclude");
+  if (requireShape !== "EMPTY" || excludeShape !== "EMPTY")
+    return `POLICY_FILTERS_REQUIRE_${requireShape}_EXCLUDE_${excludeShape}`;
   if (
     ![
       "decision",
