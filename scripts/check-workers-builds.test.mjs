@@ -3,7 +3,7 @@ import test from "node:test";
 import declaration from "../workers-builds.json" with { type: "json" };
 import { check as run, validDeclaration } from "./check-workers-builds.mjs";
 
-import { verifyWorker } from "./inspect-workers-builds.mjs";
+import { verifyWorker, workerIdentity } from "./inspect-workers-builds.mjs";
 
 const config = {
   repository: "ttokutake/basketball-news",
@@ -335,4 +335,62 @@ test("mask only a unique identity from a complete scoped GET", async () => {
       wanted,
     );
   }
+});
+
+test("only a protected main plan can forward the exact unmasked Worker tag", async () => {
+  const plan = {
+    ...readEnv,
+    GITHUB_ACTIONS: "true",
+    GITHUB_ENV: "/fixture",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_JOB: "plan",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_REPOSITORY: "ttokutake/basketball-news",
+    CLOUDFLARE_WORKER_TAG: tag,
+  };
+  const request = () => Response.json(workerList());
+  for (const event of ["push", "workflow_dispatch"]) {
+    assert.deepEqual(
+      await workerIdentity(
+        "--verify-plan-worker",
+        { ...plan, GITHUB_EVENT_NAME: event },
+        request,
+      ),
+      { tag, masked: false },
+    );
+  }
+  for (const override of [
+    { GITHUB_EVENT_NAME: "pull_request" },
+    { GITHUB_JOB: "check" },
+    { GITHUB_REF: "refs/heads/topic" },
+    { GITHUB_REF_PROTECTED: "false" },
+    { GITHUB_REPOSITORY: "other/basketball-news" },
+    { GITHUB_ENV: "" },
+  ]) {
+    assert.equal(
+      await workerIdentity("--verify-plan-worker", { ...plan, ...override }, () =>
+        assert.fail("untrusted context must not call the API"),
+      ),
+      undefined,
+    );
+  }
+  for (const configured of ["", tag.toUpperCase(), "c".repeat(32)]) {
+    assert.equal(
+      await workerIdentity(
+        "--verify-plan-worker",
+        { ...plan, CLOUDFLARE_WORKER_TAG: configured },
+        request,
+      ),
+      undefined,
+    );
+  }
+  assert.deepEqual(
+    await workerIdentity(
+      "--mask-worker",
+      { ...readEnv, GITHUB_ACTIONS: "true", GITHUB_ENV: "/fixture" },
+      request,
+    ),
+    { tag, masked: true },
+  );
 });

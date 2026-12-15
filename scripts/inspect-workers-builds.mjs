@@ -58,8 +58,7 @@ function workerTag(rows) {
   return tag;
 }
 
-// Mask the independently verified identity before Actions renders step env.
-// The workflow must also require an explicit matching Environment variable.
+// Discover a unique production Worker identity independently of runner inputs.
 export async function verifyWorker(env, request = fetch) {
   const {
     CLOUDFLARE_ACCOUNT_ID: account,
@@ -89,16 +88,33 @@ export async function verifyWorker(env, request = fetch) {
   return workerTag(body.result);
 }
 
+export async function workerIdentity(mode, env, request = fetch) {
+  if (env.GITHUB_ACTIONS !== "true" || !env.GITHUB_ENV) return;
+  const masked = mode === "--mask-worker";
+  if (
+    !masked &&
+    (mode !== "--verify-plan-worker" ||
+      env.GITHUB_REPOSITORY !== "ttokutake/basketball-news" ||
+      env.GITHUB_REF !== "refs/heads/main" ||
+      env.GITHUB_REF_PROTECTED !== "true" ||
+      env.GITHUB_JOB !== "plan" ||
+      !["push", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME))
+  )
+    return;
+  const tag = await verifyWorker(env, request);
+  if (!tag || (!masked && tag !== env.CLOUDFLARE_WORKER_TAG)) return;
+  return { tag, masked };
+}
+
 if (import.meta.main) {
   try {
-    if (process.argv.length !== 3 || process.argv[2] !== "--mask-worker")
-      throw new Error();
-    if (process.env.GITHUB_ACTIONS !== "true" || !process.env.GITHUB_ENV)
-      throw new Error();
-    const tag = await verifyWorker(process.env);
-    if (!tag) throw new Error();
-    console.log(`::add-mask::${tag}`);
-    appendFileSync(process.env.GITHUB_ENV, `VERIFIED_TAG=${tag}\n`);
+    if (process.argv.length !== 3) throw new Error();
+    const result = await workerIdentity(process.argv[2], process.env);
+    if (!result) throw new Error();
+    // Drift retains masking; only the verified non-secret plan tag can be
+    // passed to downstream jobs, because Actions drops masked job outputs.
+    if (result.masked) console.log(`::add-mask::${result.tag}`);
+    appendFileSync(process.env.GITHUB_ENV, `VERIFIED_TAG=${result.tag}\n`);
   } catch {
     console.error("STOP: Worker identity check failed");
     process.exitCode = 2;
