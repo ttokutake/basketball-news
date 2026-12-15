@@ -1,0 +1,70 @@
+name: Production Builds drift
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions: {}
+jobs:
+  declaration:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      configured: ${{ steps.inspect.outputs.configured }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: inspect
+        run: |
+          configured=$(jq -r 'if .expected == null then false else true end' workers-builds.json)
+          echo "configured=$configured" >> "$GITHUB_OUTPUT"
+          if [[ "$configured" == false ]]; then echo "No baseline. Live check skipped."; fi
+  drift:
+    needs: declaration
+    if: needs.declaration.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    environment: cloudflare-builds-read
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Verify and mask Worker identity before checking the Environment variable
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_BUILDS_READ_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
+        run: node scripts/inspect-workers-builds.mjs --mask-worker
+      - run: node scripts/check-workers-builds.mjs
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKER_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG == env.VERIFIED_TAG && env.VERIFIED_TAG || 'invalid' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
+      - name: Confirm checked main is still current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(git rev-parse HEAD)" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+  report:
+    if: always() && needs.declaration.outputs.configured == 'true'
+    needs: [declaration, drift]
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Record result on PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RESULT: ${{ needs.drift.result }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          state=failure
+          if [[ "$RESULT" == success ]]; then state=success; fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state="$state" -f context="Workers Builds / production drift" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent

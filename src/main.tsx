@@ -379,13 +379,7 @@ function NewsView({
     }
     if (previous === undefined) return;
     if (found && card.current) {
-      const element = card.current;
-      // When only a few headlines arrived, leave space above them instead
-      // of filling the bottom of the viewport with older articles.
-      const gap = window.innerHeight - element.getBoundingClientRect().bottom;
-      if (gap > 0 && element.parentElement)
-        element.parentElement.style.paddingTop = `${gap}px`;
-      element.scrollIntoView({ block: "end", behavior: "instant" });
+      card.current.scrollIntoView({ block: "end", behavior: "instant" });
       stop();
     } else if (!canContinue) stop();
   }, [stop, news.status, head, previous, canContinue, found]);
