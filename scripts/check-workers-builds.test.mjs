@@ -544,3 +544,42 @@ test("resolved tag must match trigger metadata", async () => {
   );
   assert.equal(replies.length, 0);
 });
+
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("private review produces only the allowed declaration, without logging or overwrite", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixture-builds-"));
+  const review = join(dir, "review.json");
+  const candidate = join(dir, "candidate.json");
+  const prepare = (input, success) => {
+    writeFileSync(review, JSON.stringify(input));
+    const result = spawnSync(
+      "pwsh",
+      ["-NoProfile", "-File", "scripts/prepare-baseline.ps1", review],
+      { encoding: "utf8" },
+    );
+    assert.equal(result.error, undefined);
+    assert.equal(result.status === 0, success);
+    assert.equal(result.stdout, "");
+    assert.ok(
+      !result.stderr.includes(tag) && !result.stderr.includes("fixture-build"),
+    );
+  };
+  const expected = {
+    ...config.expected,
+    build_command: 'fixture-build "日本語" \\path',
+  };
+  const input = { tag, expected };
+  prepare({ ...input, token: "fixture" }, false);
+  prepare({ tag, expected: { ...expected, extra: true } }, false);
+  prepare({ tag, expected: { ...expected, branch_includes: [1] } }, false);
+  prepare({ tag, expected: { ...expected, deploy_command: tag } }, false);
+  prepare(input, true);
+  prepare({ tag, expected: config.expected }, false);
+  const result = JSON.parse(readFileSync(candidate, "utf8"));
+  assert.ok(validDeclaration(result));
+  assert.deepEqual(result, { ...config, expected });
+});

@@ -24,4 +24,36 @@ AES-256-GCM で暗号化し、毎回異なる AES 鍵を RSA-OAEP（SHA-256）�
 
 1. 表示された専用ディレクトリの review.json を本人だけで確認する。承認前に値を Git、チャット、ログへ貼らない。tag の登録、8項目の公開可否、基準値の導入、比較は別途判断する。
 2. 実行 URL の Artifacts から builds-sealed を削除する。失敗時も成果物の有無を確認する。ローカルの専用ディレクトリは確認が終わり次第、残った ZIP も含めて削除する。プロセス終了後は復号鍵を復元できない。中断時は勝手に再試行せず、実行結果を確認する。
-3. 取得が完了したら専用ワークフロー・送受信スクリプト・専用テストと受け渡し用コールバックを別途撤去する。初回照合の廃止は通常の比較を確認してから判断する。
+3. 通常照合が成功したら専用ワークフロー・送受信スクリプト・専用テストと受け渡し用コールバックを別途撤去する。初回照合の廃止は通常の比較を確認してから判断する。
+
+## 受信後の候補作成（通信・登録なし）
+
+本人専用の同期されない場所にある未編集の review.json を使います。保護 main のレビュー済みコードを別フォルダーに取得し、ルートで Windows PowerShell から実行します。実行ポリシーで拒否されたら変更せず停止します。Git と PowerShell 以外の追加インストールは不要です。
+
+```powershell
+$review = Read-Host 'Full path to private review.json'
+.\scripts\prepare-baseline.ps1 -Review $review
+```
+
+元ファイルと同じ非公開フォルダーに candidate.json を新規作成します。既存ファイルは上書きしません。元の順序・型・キーが一致した8項目だけを固定の repository と組み合わせます。値の機密性は自動判定できません。本人だけでエディターで開き、配列・パス・コマンドに資格情報、個人情報、非公開の識別子等がないか確認します。コマンドを実行しません。少しでも疑わしければ公開を止めます。どちらのファイルもリポジトリに置かず、チャットにも送信しません。
+
+## 別途承認後の登録順序
+
+1. Secret 対応版が保護 main に入ったことを確認します。過去の実行を再実行しません。本人が既存の GitHub CLI で対象 Environment を管理できる場合に限り、次を同じ PowerShell で実行できます。デバッグや記録を無効にし、入力は受信時のままのファイルを使用します。失敗したら停止します。
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    try {
+        $data = Get-Content -LiteralPath $review -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($data.tag -isnot [string] -or $data.tag -cnotmatch '\A[a-f0-9]{32}\z') { throw }
+        $data.tag | gh secret set CLOUDFLARE_WORKER_TAG --repo ttokutake/basketball-news --env cloudflare-builds-read
+        if ($LASTEXITCODE -ne 0) { throw }
+    } catch { throw 'STOP: check read environment' }
+}
+```
+
+2. 読み取り側の Environment Secret だけを使用します。Variables やリポジトリ共通 Secret に tag を登録しません。production への転送や job output はありません。将来の書き込み有効化には独立した対象の再確認と別承認が必要です。
+3. 公開を承認した場合だけ、別 PR で workers-builds.json の expected に候補の8項目を反映します。公開 PR を作る時点で履歴に残ります。変更はこの1ファイルだけに限定します。PR の drift は main を読むため、初回は未設定でスキップされます。
+4. 初回取り込み時は旧 expected が null なので差分があれば plan が停止し、apply は走りません。protected main の plan で GET と `match: 8 fields` を確認します。必要な手動確認は Production Builds plan and apply の main で verify_credential をオフにします。通常照合は trigger_name と tag の一致も要求します。初回取得だけではこの一致は未確認です。不一致や判定不能なら停止します。
+5. 次の同一リポジトリ PR の CI 後に Production Builds drift で同じ main SHA の GET と一致を確認します。時刻指定の定期実行はありません。スキップを成功扱いせず、両方の実測成功後に初回専用コードの撤去を検討します。

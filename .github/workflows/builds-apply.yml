@@ -38,7 +38,6 @@ jobs:
     environment: cloudflare-builds-read
     outputs:
       account: ${{ steps.plan.outputs.account }}
-      tag: ${{ steps.plan.outputs.tag }}
       drift: ${{ steps.plan.outputs.drift }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -53,7 +52,7 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_WORKER_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG }}
+          CLOUDFLARE_WORKER_TAG: ${{ secrets.CLOUDFLARE_WORKER_TAG }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
         run: |
           rc=0
@@ -69,7 +68,6 @@ jobs:
             *) exit "$rc" ;;
           esac
           echo "account=$CLOUDFLARE_ACCOUNT_ID" >> "$GITHUB_OUTPUT"
-          echo "tag=$CLOUDFLARE_WORKER_TAG" >> "$GITHUB_OUTPUT"
   verify-credential:
     needs: plan
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.verify_credential
@@ -87,7 +85,7 @@ jobs:
         run: node scripts/check-workers-builds.mjs
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ needs.plan.outputs.account }}
-          CLOUDFLARE_WORKER_TAG: ${{ needs.plan.outputs.tag }}
+          CLOUDFLARE_WORKER_TAG: ${{ secrets.CLOUDFLARE_WORKER_TAG }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_WRITE_TOKEN }}
 
   apply:
@@ -112,7 +110,7 @@ jobs:
         run: node scripts/check-workers-builds.mjs --apply
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ needs.plan.outputs.account }}
-          CLOUDFLARE_WORKER_TAG: ${{ needs.plan.outputs.tag }}
+          CLOUDFLARE_WORKER_TAG: ${{ secrets.CLOUDFLARE_WORKER_TAG }}
           BUILDS_EVENT_NAME: ${{ github.event_name }}
           BUILDS_REF_PROTECTED: ${{ github.ref_protected && 'true' || 'false' }}
           BUILDS_JOB: ${{ github.job }}

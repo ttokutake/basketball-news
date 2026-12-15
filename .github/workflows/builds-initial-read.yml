@@ -28,6 +28,6 @@ jobs:
       - name: Read trigger and validate field types only
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_WORKER_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG }}
+          CLOUDFLARE_WORKER_TAG: ${{ secrets.CLOUDFLARE_WORKER_TAG }}
           CLOUDFLARE_BUILDS_READ_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
         run: node scripts/inspect-workers-builds.mjs
