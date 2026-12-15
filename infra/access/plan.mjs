@@ -142,13 +142,42 @@ const known = new Set([
   "connection_rules",
 ]);
 
-function compare(policy, bindings, current, proposed) {
+// Use the two missing fields documented by the GET schema as fixed diagnostic
+// categories. Both still block a plan. Do not log API keys or payload values.
+function classifyAccount(value, account) {
+  if (typeof value !== "string" || !/^[a-f0-9]{32}$/.test(value))
+    return "UNRECOGNIZED_SHAPE";
+  return value === account ? "MATCH" : "DIFFERENT";
+}
+
+function unknownFieldCodes(policy, account) {
+  const names = Object.keys(policy).filter((key) => !known.has(key));
+  if (!names.length) return [];
+  const codes = ["UNKNOWN_FIELDS"];
+  let other = names.length;
+  if (names.includes("account_id")) {
+    other--;
+    codes.push(`OWNER_ACCOUNT_${classifyAccount(policy.account_id, account)}`);
+  }
+  if (names.includes("policy_resolution_account_id")) {
+    other--;
+    const value = policy.policy_resolution_account_id;
+    const result =
+      value === null || value === ""
+        ? "EMPTY"
+        : classifyAccount(value, account);
+    codes.push(`POLICY_RESOLUTION_ACCOUNT_${result}`);
+  }
+  if (other) codes.push(`OTHER_TOP_LEVEL_FIELDS_${other}`);
+  return codes;
+}
+
+function compare(policy, bindings, current, proposed, account) {
   const live = seconds(policy.session_duration);
   const issues = [];
   if (!live) issues.push("SESSION_UNPROVEN");
   if ("mfa_config" in policy) issues.push("MFA_PRESENT");
-  if (Object.keys(policy).some((k) => !known.has(k)))
-    issues.push("UNKNOWN_FIELDS");
+  issues.push(...unknownFieldCodes(policy, account));
   if (
     "connection_rules" in policy ||
     ("approval_groups" in policy && !equal(policy.approval_groups, [])) ||
@@ -187,7 +216,7 @@ export async function plan(env, base, proposed, request = fetch) {
         verified(env, JSON.parse(env.ACCESS_EXPECTED_JSON)),
     );
     return await audit(env, request, (policy, bindings) =>
-      compare(policy, bindings, current, proposed),
+      compare(policy, bindings, current, proposed, env.ACCESS_ACCOUNT_ID),
     );
   } catch {
     return "STOP: PLAN_INPUT";

@@ -944,3 +944,55 @@ test("incomplete metadata, app drift and cross-target attempts never produce a p
     assert.match(await preview(edit), /^STOP:/);
   assert.match(await preview(undefined, "invented"), /^STOP:/);
 });
+
+test("additional account field diagnostics retain no values and do not allow a plan", async () => {
+  const own = "a".repeat(32);
+  const other = "e".repeat(32);
+  for (const [key, prefix, values] of [
+    [
+      "account_id",
+      "OWNER_ACCOUNT",
+      [
+        [own, "MATCH"],
+        [other, "DIFFERENT"],
+        [{ private: true }, "UNRECOGNIZED_SHAPE"],
+      ],
+    ],
+    [
+      "policy_resolution_account_id",
+      "POLICY_RESOLUTION_ACCOUNT",
+      [
+        [own, "MATCH"],
+        [other, "DIFFERENT"],
+        ["secret", "UNRECOGNIZED_SHAPE"],
+        [null, "EMPTY"],
+        ["", "EMPTY"],
+      ],
+    ],
+  ]) {
+    for (const [value, kind] of values)
+      assert.equal(
+        await preview(({ policy }) => {
+          policy[key] = value;
+        }),
+        `STOP: UNKNOWN_FIELDS ${prefix}_${kind}`,
+      );
+  }
+});
+
+test("unknown keys and their values are not echoed; only the count is shown", async () => {
+  assert.equal(
+    await preview(({ policy, env }) => {
+      policy.account_id = env.ACCESS_ACCOUNT_ID;
+      policy["untrusted\\nkey"] = "::warning::private";
+      policy["second-private-field"] = { nested: "private" };
+    }),
+    "STOP: UNKNOWN_FIELDS OWNER_ACCOUNT_MATCH OTHER_TOP_LEVEL_FIELDS_2",
+  );
+  assert.equal(
+    await preview(({ policy }) => {
+      policy["untrusted\\nkey"] = "::warning::private";
+    }, "preserve"),
+    "STOP: UNKNOWN_FIELDS OTHER_TOP_LEVEL_FIELDS_1",
+  );
+});
