@@ -2,19 +2,31 @@ name: Access policy plan (read only)
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        type: choice
+        description: Read only, or one explicit identical-value PUT
+        default: plan
+        options: [plan, inspect-production, preserve-production]
       revision:
-        description: "Exact protected main SHA for a one-time schema receipt (otherwise empty)"
         type: string
-        required: false
-      recipient:
-        description: "One-use RSA 3072 SPKI public key in base64url (otherwise empty)"
+        description: Exact reviewed main SHA for a production check
+      account:
         type: string
-        required: false
+        description: Reviewed Cloudflare account ID for the check
+      policy:
+        type: string
+        description: Reviewed existing Cloudflare policy ID for the check
+      approved_plan:
+        type: string
+        description: Fingerprint from the read-only inspection, only for identical-value PUT
   workflow_run:
     workflows: [CI]
     types: [completed]
 permissions:
   contents: read
+concurrency:
+  group: access-policy-plan
+  cancel-in-progress: false
 jobs:
   proposal:
     if: >-
@@ -78,6 +90,9 @@ jobs:
           REGISTERED_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG == env.VERIFIED_TAG && env.VERIFIED_TAG || 'invalid' }}
         run: node infra/access/worker.mjs --confirm
   compare:
+    outputs:
+      full: ${{ steps.preflight.outputs.full }}
+      stable: ${{ steps.preflight.outputs.stable }}
     needs: [worker, proposal]
     if: needs.worker.outputs.proof != ''
     environment: cloudflare-access-read
@@ -94,7 +109,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Plan the validated operation against the reviewed baseline
-        if: github.event_name != 'workflow_dispatch' || inputs.recipient == ''
+        if: github.event_name != 'workflow_dispatch' || inputs.operation == 'plan' || inputs.operation == ''
         env:
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
           ACCESS_REVIEWED: "true"
@@ -105,8 +120,80 @@ jobs:
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
         run: node infra/access/plan.mjs --plan
-      - name: Seal one-time schema metadata for the owner
-        if: github.event_name == 'workflow_dispatch' && inputs.recipient != ''
+      - name: Inspect production state without updating
+        id: preflight
+        if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'inspect-production' || inputs.operation == 'preserve-production')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER_PROOF: ${{ needs.worker.outputs.proof }}
+          ACCESS_REVIEWED: "true"
+          ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
+          ACCESS_MODE: compare
+          ACCESS_EXPECTED_JSON: ${{ secrets.ACCESS_EXPECTED_JSON }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
+        run: node infra/access/plan.mjs --preserve-preflight
+  preserve:
+    needs: compare
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'preserve-production' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.revision &&
+      github.actor == 'ttokutake' && github.actor_id == '8026028' &&
+      github.triggering_actor == github.actor && github.run_attempt == '1' &&
+      github.repository_id == '1488747351' && needs.compare.outputs.full != '' &&
+      needs.compare.outputs.full == inputs.approved_plan
+    environment: cloudflare-access-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: infra/access
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Re-read and prepare an encrypted restore body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCESS_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_WRITE_TOKEN }}
+          FULL_EXPECTED: ${{ needs.compare.outputs.full }}
+        run: node infra/access/plan.mjs --stage-backup
+      - name: Retain only an encrypted one-day backup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: access-rollback-sealed
+          path: ${{ runner.temp }}/access-rollback.sealed
+          retention-days: 1
+          if-no-files-found: error
+      - name: Issue at most one identical-value PUT and re-read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCESS_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_WRITE_TOKEN }}
+          FULL_EXPECTED: ${{ needs.compare.outputs.full }}
+        run: node infra/access/plan.mjs --one-put
+  post-verify:
+    needs: [worker, compare, preserve]
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' &&
+      inputs.operation == 'preserve-production' && needs.compare.outputs.stable != '' &&
+      (needs.preserve.result == 'success' || needs.preserve.result == 'failure')
+    environment: cloudflare-access-read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: infra/access
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Check approved policy and unauthenticated denial, even after a failed attempt
         env:
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
           ACCESS_REVIEWED: "true"
@@ -115,20 +202,8 @@ jobs:
           ACCESS_EXPECTED_JSON: ${{ secrets.ACCESS_EXPECTED_JSON }}
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
-        run: node infra/access/plan.mjs --seal-schema
-      - name: Confirm the approved main revision before publishing
-        if: github.event_name == 'workflow_dispatch' && inputs.recipient != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PROPOSAL: ${{ needs.proposal.outputs.proposal }}
-        run: node infra/access/plan.mjs --recheck
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: github.event_name == 'workflow_dispatch' && inputs.recipient != ''
-        with:
-          name: access-schema-sealed
-          path: ${{ runner.temp }}/access-schema.sealed
-          retention-days: 1
-          if-no-files-found: error
+          STABLE_EXPECTED: ${{ needs.compare.outputs.stable }}
+        run: node infra/access/plan.mjs --preserve-post
   recheck:
     needs: [proposal, compare]
     permissions:
