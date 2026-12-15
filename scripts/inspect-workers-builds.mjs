@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import declaration from "../workers-builds.json" with { type: "json" };
 export const fields = {
   branch_includes: "patterns",
@@ -61,6 +62,50 @@ function workerTag(rows) {
   return tag;
 }
 
+async function get(path, account, token, request, stage) {
+  const response = await request(
+    `https://api.cloudflare.com/client/v4/accounts/${account}/${path}`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(20000),
+    },
+  );
+  if (response.status !== 200) {
+    const reason =
+      response.status === 401
+        ? "HTTP 401"
+        : response.status === 403
+          ? "HTTP 403"
+          : "HTTP other";
+    return stop(`${stage} ${reason}`);
+  }
+  const body = await response.json();
+  if (
+    body?.success !== true ||
+    !Array.isArray(body.errors) ||
+    body.errors.length !== 0 ||
+    !Array.isArray(body.result) ||
+    !complete(body.result_info, body.result.length)
+  )
+    return stop(`${stage} incomplete`);
+  return body.result;
+}
+
+// Mask the independently verified identity before Actions renders step env.
+// The workflow must also require an explicit matching Environment variable.
+export async function verifyWorker(env, request = fetch) {
+  const {
+    CLOUDFLARE_ACCOUNT_ID: account,
+    CLOUDFLARE_BUILDS_READ_TOKEN: token,
+  } = env;
+  if (!validId(account) || typeof token !== "string" || !/^\S+$/.test(token))
+    return;
+  const rows = await get("workers/scripts", account, token, request, "workers");
+  if (Array.isArray(rows)) return workerTag(rows);
+}
+
 export async function inspect(
   env,
   request = fetch,
@@ -83,46 +128,28 @@ export async function inspect(
   )
     return stop("input");
   let stage = supplied ? "builds" : "workers";
-  async function get(path) {
-    const response = await request(
-      `https://api.cloudflare.com/client/v4/accounts/${account}/${path}`,
-      {
-        method: "GET",
-        headers: { Authorization: `Bearer ${token}` },
-        redirect: "error",
-        signal: AbortSignal.timeout(20000),
-      },
-    );
-    if (response.status !== 200) {
-      const reason =
-        response.status === 401
-          ? "HTTP 401"
-          : response.status === 403
-            ? "HTTP 403"
-            : "HTTP other";
-      return stop(`${stage} ${reason}`);
-    }
-    const body = await response.json();
-    if (
-      body?.success !== true ||
-      !Array.isArray(body.errors) ||
-      body.errors.length !== 0 ||
-      !Array.isArray(body.result) ||
-      !complete(body.result_info, body.result.length)
-    )
-      return stop(`${stage} incomplete`);
-    return body.result;
-  }
   try {
     let tag = supplied;
     if (!tag) {
-      const workers = await get("workers/scripts");
+      const workers = await get(
+        "workers/scripts",
+        account,
+        token,
+        request,
+        stage,
+      );
       if (!Array.isArray(workers)) return workers;
       tag = workerTag(workers);
       if (!tag) return stop("workers target");
     }
     stage = "builds";
-    const triggers = await get(`builds/workers/${tag}/triggers`);
+    const triggers = await get(
+      `builds/workers/${tag}/triggers`,
+      account,
+      token,
+      request,
+      stage,
+    );
     if (!Array.isArray(triggers)) return triggers;
     if (triggers.length !== 1 || !triggers[0]) return stop("builds target");
     const [row] = triggers;
@@ -163,7 +190,19 @@ export async function inspect(
     return stop(`${stage} ${reason}`);
   }
 }
-if (import.meta.main) {
+if (import.meta.main && process.argv[2] === "--mask-worker") {
+  try {
+    if (process.env.GITHUB_ACTIONS !== "true" || !process.env.GITHUB_ENV)
+      throw new Error();
+    const tag = await verifyWorker(process.env);
+    if (!tag) throw new Error();
+    console.log(`::add-mask::${tag}`);
+    appendFileSync(process.env.GITHUB_ENV, `VERIFIED_TAG=${tag}\n`);
+  } catch {
+    console.error("STOP: Worker identity check failed");
+    process.exitCode = 2;
+  }
+} else if (import.meta.main) {
   const result =
     process.argv.length === 2 ? await inspect(process.env) : stop("input");
   console.log(result.message);

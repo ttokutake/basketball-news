@@ -47,13 +47,13 @@ $review = Read-Host 'Full path to private review.json'
     try {
         $data = Get-Content -LiteralPath $review -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($data.tag -isnot [string] -or $data.tag -cnotmatch '\A[a-f0-9]{32}\z') { throw }
-        $data.tag | gh secret set CLOUDFLARE_WORKER_TAG --repo ttokutake/basketball-news --env cloudflare-builds-read
+        $data.tag | gh variable set CLOUDFLARE_WORKER_TAG --repo ttokutake/basketball-news --env cloudflare-builds-read
         if ($LASTEXITCODE -ne 0) { throw }
     } catch { throw 'STOP: check read environment' }
 }
 ```
 
-2. 読み取り側の Environment Secret だけを使用します。Variables やリポジトリ共通 Secret に tag を登録しません。production への転送や job output はありません。将来の書き込み有効化には独立した対象の再確認と別承認が必要です。
+2. 読み取り側の Environment Variable に tag を登録します。トークンは Environment Secret に限定します。旧 tag Secret は変数による照合成功まで保持します。production への転送や job output はありません。将来の書き込み有効化には独立した対象の再確認と別承認が必要です。
 3. 公開を承認した場合だけ、別 PR で workers-builds.json の expected に候補の8項目を反映します。公開 PR を作る時点で履歴に残ります。変更はこの1ファイルだけに限定します。PR の drift は main を読むため、初回は未設定でスキップされます。
 4. 初回取り込み時は旧 expected が null なので差分があれば plan が停止し、apply は走りません。protected main の plan で GET と `match: 8 fields` を確認します。必要な手動確認は Production Builds plan and apply の main で verify_credential をオフにします。通常照合は trigger_name と tag の一致も要求します。初回取得だけではこの一致は未確認です。不一致や判定不能なら停止します。
 5. 次の同一リポジトリ PR の CI 後に Production Builds drift で同じ main SHA の GET と一致を確認します。時刻指定の定期実行はありません。スキップを成功扱いせず、両方の実測成功後に初回専用コードの撤去を検討します。
