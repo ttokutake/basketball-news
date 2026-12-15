@@ -1,5 +1,8 @@
 name: Access read-only comparison
 on:
+  schedule:
+    # Daily at 08:23 JST, away from the top of the hour.
+    - cron: "23 23 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -15,17 +18,22 @@ on:
         default: false
 permissions:
   contents: read
+concurrency:
+  group: access-read-only
+  cancel-in-progress: false
 jobs:
   worker:
     outputs:
       proof: ${{ steps.confirm.outputs.proof }}
     if: >-
-      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.run_attempt == '1' &&
       github.repository == 'ttokutake/basketball-news' && github.repository_id == '1488747351' &&
       github.actor == 'ttokutake' && github.actor_id == '8026028' &&
       github.triggering_actor == github.actor &&
       github.event.repository.default_branch == 'main' &&
-      github.ref == 'refs/heads/main' && github.ref_protected && inputs.reviewed
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      ((github.event_name == 'workflow_dispatch' && inputs.reviewed) ||
+       (github.event_name == 'schedule' && github.event.schedule == '23 23 * * *'))
     environment: cloudflare-builds-read
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -52,12 +60,14 @@ jobs:
     needs: worker
     if: >-
       needs.worker.outputs.proof != '' &&
-      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.run_attempt == '1' &&
       github.repository == 'ttokutake/basketball-news' && github.repository_id == '1488747351' &&
       github.actor == 'ttokutake' && github.actor_id == '8026028' &&
       github.triggering_actor == github.actor &&
       github.event.repository.default_branch == 'main' &&
-      github.ref == 'refs/heads/main' && github.ref_protected && inputs.reviewed
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      ((github.event_name == 'workflow_dispatch' && inputs.reviewed) ||
+       (github.event_name == 'schedule' && github.event.schedule == '23 23 * * *'))
     environment: cloudflare-access-read
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -74,11 +84,22 @@ jobs:
       - name: Check reviewed Access scope or baseline
         env:
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
-          ACCESS_REVIEWED: ${{ inputs.reviewed }}
+          ACCESS_REVIEWED: ${{ github.event_name == 'schedule' || inputs.reviewed }}
           ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
-          ACCESS_MODE: ${{ inputs.mode }}
-          ACCESS_SCOPE_JSON: ${{ inputs.mode == 'scope' && vars.ACCESS_SCOPE_JSON || '' }}
-          ACCESS_EXPECTED_JSON: ${{ inputs.mode == 'compare' && secrets.ACCESS_EXPECTED_JSON || '' }}
+          ACCESS_MODE: ${{ github.event_name == 'schedule' && 'compare' || inputs.mode }}
+          ACCESS_SCOPE_JSON: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'scope' && vars.ACCESS_SCOPE_JSON || '' }}
+          ACCESS_EXPECTED_JSON: ${{ (github.event_name == 'schedule' || inputs.mode == 'compare') && secrets.ACCESS_EXPECTED_JSON || '' }}
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
         run: node infra/access/audit.mjs
+  scheduled-skip:
+    needs: compare
+    if: ${{ always() && github.event_name == 'schedule' && needs.compare.result == 'skipped' }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Report scheduled comparison could not start
+        run: |
+          printf '%s\n' 'STOP: scheduled comparison prerequisites'
+          exit 1

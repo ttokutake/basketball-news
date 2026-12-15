@@ -24,7 +24,7 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 
 ## 単独運用の制限
 
-ワークフローは所有者 `ttokutake`（`github.actor_id` は文字列 `'8026028'`）による保護 main の手動起動だけを受け付ける。本番設定を変更しないため、**cloudflare-access-read** の **Required reviewers** は設定せず、起動後の再承認は行わない。この扱いを書き込みやデプロイ用の Environment に広げない。
+手動起動は所有者 `ttokutake`（`github.actor_id` は文字列 `'8026028'`）による保護 main の実行に限る。定期実行にも同じ所有者条件を適用する。本番設定を変更しないため、**cloudflare-access-read** の **Required reviewers** は設定せず、起動後の再承認は行わない。この扱いを書き込みやデプロイ用の Environment に広げない。
 
 - Environment は main ブランチだけを許可し、main の保護も維持する。管理者によるバイパスを有効にしない。照合コード、対象、期待値を変更するときは所有者が事前にレビューする。
 - 起動時の `reviewed` は初回または変更時に上記の確認を済ませたことを意味する。同じ対象を再照合するためにダッシュボードの確認を繰り返す必要はない。対象や IdP・認証経路に心当たりのない変更がある場合は照合だけで済ませない。
@@ -36,7 +36,7 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 
 - PR では Node 26 で `node --test infra/access/audit.test.mjs`。標準 fetch の代わりにローカルの固定応答を使用し、資格情報は不要。
 - 実測はレビュー済みのコードが保護 main に入った後のみ。Actions → Access read-only comparison → Run workflow で main を選び、上記確認後に reviewed をオンにする。起動後の承認操作は不要。条件を満たさずスキップされたジョブは照合結果に数えない。再実行は拒否する。
-- 両モードとも本人の手動起動後、照合に先立って別ジョブが cloudflare-builds-read の既存の CLOUDFLARE_ACCOUNT_ID、CLOUDFLARE_WORKER_TAG と専用 Secret CLOUDFLARE_BUILDS_READ_TOKEN を使用する。[Get Worker](https://developers.cloudflare.com/api/workers/methods/get/) で固定名の Worker だけを取得し、名前、登録タグとの一致、有効な HTTPS の workers.dev URL を確認する。Workers Metadata Read で取得できなければ停止する。既存の Variables は自動マスクされず、アカウント ID がステップに表示され得る。取得した ID は Builds と同じマスク処理後に同一ジョブ内だけで照合する。
+- 指定された手動・定期実行の照合に先立って別ジョブが cloudflare-builds-read の既存の CLOUDFLARE_ACCOUNT_ID、CLOUDFLARE_WORKER_TAG と専用 Secret CLOUDFLARE_BUILDS_READ_TOKEN を使用する。[Get Worker](https://developers.cloudflare.com/api/workers/methods/get/) で固定名の Worker だけを取得し、名前、登録タグとの一致、有効な HTTPS の workers.dev URL を確認する。Workers Metadata Read で取得できなければ停止する。既存の Variables は自動マスクされず、アカウント ID がステップに表示され得る。取得した ID は Builds と同じマスク処理後に同一ジョブ内だけで照合する。
 - ジョブ間で渡すのは用途、run ID、コミット、アカウント、Worker ID、HTTPS ホストと取得時刻（分）から作る SHA-256 のみ。続く照合では、一覧・詳細のそれぞれで Worker の domain と self_hosted_domains が両方欠ける場合だけ、ルート限定で現在の分と直前9分の証拠を照合する。明示された矛盾は拒否する。期限切れなら新規に手動起動する。
 - 対象 SHA を checkout し、依存追加なしで `node infra/access/audit.mjs` を実行。専用の環境値はこのステップだけに渡す。PR の checkout、成果物、入力 JSON は使わない。
 - 公式 API の https://api.cloudflare.com/client/v4/accounts/{account_id}/access/ 配下で [apps 一覧](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/list/)、[apps/{application_id}](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/get/)、[policies/{policy_id}](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/) を GET する。リダイレクト禁止、各15秒。IdP 設定や OAuth 資格情報は取得しない。
@@ -44,6 +44,12 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 - 終了0の **MATCH: checked fields only** は比較項目だけの一致。IdP の稼働、別ゾーン、一覧から不可視の設定、Worker 実ルート、セッションや実効的な認可は証明しない。
 - 終了1の **STOP** は未確認。scope モードのコードは停止段階を示し、原因を断定しない。`INPUT` は入力、`API` は各 GET の通信・応答形式、`INVENTORY` は一覧の完全性、`TARGET` は対象の特定・経路・関連付け、`WORKER_HOST` は Worker のホスト確認に必要な上位フィールドが両方欠落。最終照合の `POLICY_*` は不一致または項目不足の分類だけを返す。`POLICY_SHAPE` は比較形式、`POLICY_APP` はアプリ、`POLICY_IDP` は IdP 参照、`POLICY_SESSION` はリダイレクトとセッション、`POLICY_OPTIONS` はバイパス等、`POLICY_BINDING` と `POLICY_BINDING_FIELDS` は紐付けとその整合性、`POLICY_DECISION` は判定の種類、`POLICY_REUSE` は再利用・利用件数、`POLICY_INCLUDE` は許可対象、`POLICY_FILTERS_REQUIRE_<状態>_EXCLUDE_<状態>` は必須・除外規則それぞれの形式を指す。状態は `EMPTY`（空配列）、`MISSING`（項目なし）、`NULL`（null）、`TYPE`（想定外の型）、`NONEMPTY`（規則あり）、`MATCH`（Require が期待するログイン方法1件のみ）。Require が `MATCH` かつ Exclude が `EMPTY` の場合だけ照合を続ける。返却が不正な場合は `POLICY_CHECK` で停止する。
 - compare モードの inputs は入力、scope は一覧の件数・ページ情報不足、複数ページ、同一ホスト、他 Worker や不明なアプリなど。drift or incomplete fields は差分または必要項目不足。invalid input or API failure は JSON 不正、403、429、タイムアウト、API エラー等。値や応答本文は表示しない。権限やレスポンス仕様を非公開で点検し、不明なら停止を維持する。別トークンへの切替や自動修正は行わない。
+
+## 定期実行
+
+通常の `compare` だけを毎日08:23 JST（23:23 UTC）に起動する。手動実行と直列化し、実行中の照合は中断しない。手動の `scope` や変数 `ACCESS_SCOPE_JSON` は定期実行に使わない。対象リポジトリ、既定の保護 main、最初の試行、所有者の名前とIDが一致した実行だけが、通常と同じ読み取りトークンと基準値を使用する。CloudflareやGitHubの設定は書き換えない。
+
+[GitHubの定期実行](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)は遅延・欠落することがあり、公開リポジトリでは60日間活動がないと停止する。既定ブランチ変更や定期実行の再有効化によって起動者が変わる場合がある。所有者と一致しない場合は資格情報を使用せず、照合のスキップを Actions の失敗として表示する。最初の実行が `MATCH` を返したことを Actions で確認する。照合成功は実際のGoogleログインの確認ではない。
 
 ## 基準値を変更するとき
 
