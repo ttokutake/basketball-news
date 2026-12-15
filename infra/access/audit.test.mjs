@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { audit } from "./audit.mjs";
+import { lookup, verified } from "./worker.mjs";
 
 const id = (n) => `00000000-0000-4000-8000-00000000000${n}`;
 function fixture() {
@@ -415,4 +416,119 @@ test("scope reports only fixed stages and stops at the same GET", async () => {
     assert.equal(await f.run(transform), `STOP: ${code}`);
     assert.equal(f.calls.length, count);
   }
+});
+
+const runContext = {
+  GITHUB_RUN_ID: "123",
+  GITHUB_RUN_ATTEMPT: "1",
+  GITHUB_SHA: "c".repeat(40),
+};
+const metadata = {
+  name: "basketball-news",
+  id: "b".repeat(32),
+  subdomain: { enabled: true, url: "https://basketball-news.demo.workers.dev" },
+};
+async function proof(result = metadata, status = 200) {
+  const account = "a".repeat(32);
+  let called = 0;
+  const value = await lookup(
+    {
+      ...runContext,
+      CLOUDFLARE_ACCOUNT_ID: account,
+      CLOUDFLARE_BUILDS_READ_TOKEN: "fake",
+    },
+    async (url, opts) => {
+      called++;
+      assert.equal(
+        url,
+        `https://api.cloudflare.com/client/v4/accounts/${account}/workers/workers/basketball-news`,
+      );
+      assert.equal(opts.method, "GET");
+      assert.equal(opts.redirect, "error");
+      return { status, json: () => ({ success: true, errors: [], result }) };
+    },
+  );
+  assert.equal(called, 1);
+  assert.equal(value.tag, metadata.id);
+  assert.match(value.proof, /^[a-f0-9]{64}$/);
+  return value.proof;
+}
+async function bound() {
+  const f = fixture();
+  delete f.app.domain;
+  f.expected.worker_id = f.app.destinations[0].worker_id = metadata.id;
+  f.expected.hostname = new URL(metadata.subdomain.url).hostname;
+  Object.assign(f.env, runContext, { WORKER_PROOF: await proof() });
+  return f;
+}
+test("worker proof supports both modes without exposing values", async () => {
+  const f = await bound();
+  assert.equal(await f.run(), "MATCH: checked fields only");
+  f.env.ACCESS_MODE = "scope";
+  const { hostname, path, app_name } = f.expected;
+  f.env.ACCESS_SCOPE_JSON = JSON.stringify({ hostname, path, app_name });
+  f.calls.length = 0;
+  assert.equal(
+    await f.run(),
+    "SCOPE OK: 1 app, 1 IdP reference, 1 policy, 1 email; baseline not compared",
+  );
+  assert.equal(f.calls.length, 3);
+});
+test("proof is bound to account, Worker, root, hostname, run, SHA and time", async () => {
+  const { env, expected } = await bound();
+  for (const change of [
+    { ACCESS_ACCOUNT_ID: "d".repeat(32) },
+    { GITHUB_RUN_ID: "124" },
+    { GITHUB_SHA: "e".repeat(40) },
+    { WORKER_PROOF: "" },
+  ])
+    assert.equal(verified({ ...env, ...change }, expected), false);
+  for (const change of [
+    { worker_id: "e".repeat(32) },
+    { hostname: "basketball-news.other.workers.dev" },
+    { path: "/sub" },
+  ])
+    assert.equal(verified(env, { ...expected, ...change }), false);
+  assert.equal(
+    verified(env, expected, Math.floor(Date.now() / 60000) + 10),
+    false,
+  );
+});
+test("explicit conflicts in either response and policy drift still stop", async () => {
+  for (const change of [
+    (f) => {
+      f.apps[0].domain = "other.example.org";
+    },
+    (f) => {
+      f.app.self_hosted_domains = [];
+    },
+    (f) => {
+      f.app.destinations[0].worker_id = "d".repeat(32);
+    },
+    (f) => {
+      f.app.destinations[0].uri = "other.example.org";
+    },
+    (f) => {
+      f.policy.include.push({ everyone: {} });
+    },
+  ]) {
+    const f = await bound();
+    f.apps[0] = structuredClone(f.app);
+    change(f);
+    assert.match(await f.run(), /^STOP:/);
+  }
+});
+test("disabled, unexpected or unavailable Worker cannot issue proof", async () => {
+  await assert.rejects(proof(metadata, 403));
+  for (const change of [
+    { name: "other" },
+    { id: "invalid" },
+    { subdomain: { ...metadata.subdomain, enabled: false } },
+    ...[
+      "http://basketball-news.demo.workers.dev",
+      "https://basketball-news.demo.workers.dev/x",
+      "https://bad.invalid",
+    ].map((url) => ({ subdomain: { enabled: true, url } })),
+  ])
+    await assert.rejects(proof({ ...metadata, ...change }));
 });

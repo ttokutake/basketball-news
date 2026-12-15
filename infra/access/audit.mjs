@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import template from "./expected.example.json" with { type: "json" };
+import { verified } from "./worker.mjs";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const hostname =
@@ -34,7 +35,7 @@ function valid(e) {
   );
 }
 
-function target(app, e) {
+function target(app, e, env) {
   const d = one(app.destinations);
   const uri = e.hostname + (e.path === "/" ? "" : e.path);
   if (app.domain !== undefined && app.domain !== uri) return false;
@@ -46,7 +47,11 @@ function target(app, e) {
   if (e.worker_id === null) return equal(d, { type: "public", uri });
   // A worker binding alone doesn't establish the public hostname.
   return (
-    (app.domain === uri || equal(app.self_hosted_domains, [uri])) &&
+    (app.domain === uri ||
+      equal(app.self_hosted_domains, [uri]) ||
+      (app.domain === undefined &&
+        app.self_hosted_domains === undefined &&
+        verified(env, e))) &&
     (equal(d, { type: "worker", worker_id: e.worker_id }) ||
       equal(d, { type: "worker", worker_id: e.worker_id, uri }))
   );
@@ -77,13 +82,13 @@ function unrelated(app, e) {
   );
 }
 
-function matches(app, policy, e, email) {
+function matches(app, policy, e, email, env) {
   const binding = one(app.policies);
   return (
     app.id === e.application_id &&
     app.name === e.app_name &&
     app.type === "self_hosted" &&
-    target(app, e) &&
+    target(app, e, env) &&
     equal(app.allowed_idps, [e.google_idp_id]) &&
     app.auto_redirect_to_identity === e.auto_redirect &&
     app.session_duration === e.session_duration &&
@@ -123,7 +128,7 @@ export async function audit(env, request = fetch) {
   const stop = (legacy) =>
     env?.ACCESS_MODE === "scope" ? `STOP: ${stage}` : legacy;
   function checkedTarget(app, e) {
-    if (target(app, e)) return true;
+    if (target(app, e, env)) return true;
     if (
       e.worker_id !== null &&
       app.domain === undefined &&
@@ -230,8 +235,8 @@ export async function audit(env, request = fetch) {
     if (initial) e.policy_name = policy.name;
     if (
       !valid(e) ||
-      !matches(app, policy, e, email) ||
-      !matches(listed, policy, e, email)
+      !matches(app, policy, e, email, env) ||
+      !matches(listed, policy, e, email, env)
     )
       return stop("STOP: drift or incomplete fields");
     return initial
