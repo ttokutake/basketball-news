@@ -42,7 +42,7 @@ function fixture() {
     reusable: true,
     app_count: 1,
     include: [{ email: { email: env.ACCESS_OWNER_EMAIL } }],
-    require: [],
+    require: [{ login_method: { id: expected.google_idp_id } }],
     exclude: [],
   };
   const apps = [app];
@@ -471,7 +471,7 @@ test("scope reports fixed final-check reasons without resolved values", async ()
   }
 });
 
-test("scope classifies both filter fields and rejects every nonempty shape", async () => {
+test("scope classifies both filter fields and accepts only the expected rule", async () => {
   const states = {
     MISSING: undefined,
     NULL: null,
@@ -479,7 +479,10 @@ test("scope classifies both filter fields and rejects every nonempty shape", asy
     NONEMPTY: [{ private: "Never printed" }],
     EMPTY: [],
   };
-  for (const [requireShape, requireValue] of Object.entries(states)) {
+  for (const [requireShape, requireValue] of Object.entries({
+    ...states,
+    MATCH: [{ login_method: { id: id(3) } }],
+  })) {
     for (const [excludeShape, excludeValue] of Object.entries(states)) {
       const f = scope();
       for (const [key, value] of [
@@ -490,7 +493,7 @@ test("scope classifies both filter fields and rejects every nonempty shape", asy
         else f.policy[key] = value;
       }
       const result = await f.run();
-      if (requireShape === "EMPTY" && excludeShape === "EMPTY") {
+      if (requireShape === "MATCH" && excludeShape === "EMPTY") {
         assert.match(result, /^SCOPE OK:/);
       } else {
         assert.equal(
@@ -501,6 +504,30 @@ test("scope classifies both filter fields and rejects every nonempty shape", asy
       assert.equal(f.calls.length, 3);
     }
   }
+});
+
+test("both modes reject wrong, repeated, or extra login method selectors", async () => {
+  for (const make of [fixture, scope]) {
+    for (const rules of [
+      [],
+      [{ login_method: { id: id(4) } }],
+      [{ email: { email: "fixture@example.org" } }],
+      [{ login_method: { id: id(3), extra: false } }],
+      [{ login_method: { id: id(3) }, everyone: {} }],
+      [{ login_method: { id: id(3) } }, { login_method: { id: id(4) } }],
+    ]) {
+      const f = make();
+      f.policy.require = rules;
+      assert.match(await f.run(), /^STOP:/);
+      assert.equal(f.calls.length, 3);
+    }
+  }
+});
+
+test("an inline login method rule must agree with the reusable policy", async () => {
+  const f = scope();
+  f.app.policies[0].require = [{ login_method: { id: id(4) } }];
+  assert.equal(await f.run(), "STOP: POLICY_BINDING_FIELDS");
 });
 
 const runContext = {

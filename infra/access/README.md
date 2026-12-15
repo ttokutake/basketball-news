@@ -4,7 +4,7 @@
 
 ## 初回準備と設定変更時の確認
 
-1. 管理者が Zero Trust で対象アカウント、アプリ、実際の hostname と path、Worker との対応、全経路と例外を照合する。親・子パス、ワイルドカード、別ホストや別ゾーン、プレビュー URL、共有ルール、別の認証経路、サービス用例外、組織の設定も調べる。対象外への迂回がないこと、専用の Allow 1件、本人メール完全一致のみ、残りは拒否、追加条件なしを確認する。アカウント全体を閲覧できない場合は中止。
+1. 管理者が Zero Trust で対象アカウント、アプリ、実際の hostname と path、Worker との対応、全経路と例外を照合する。親・子パス、ワイルドカード、別ホストや別ゾーン、プレビュー URL、共有ルール、別の認証経路、サービス用例外、組織の設定も調べる。対象外への迂回がないこと、専用の Allow 1件、Include は本人メール完全一致のみ、Require は同じ Google IdP のログイン方法1件のみ、Exclude はなしを確認する。アカウント全体を閲覧できない場合は中止。
 2. 下記の Google IdP の種類、有効性、Test 成功、対象アプリで唯一許可された ID を初回と変更時に確認する。本人がアプリとポリシーの ID・名称、優先順位、セッション、有効範囲を意図した設定と照らし合わせ、確認した内容を期待値として記録する。現状を無条件にコピーしない。
 3. GitHub の Settings → Environments で **cloudflare-access-read** を用意。Selected branches and tags で branch の main だけを許可し、タグ・PR は許可しない。main 自体を保護し、下記の単独運用向け制限を適用する。保護できない場合は登録・実行しない。`ACCESS_ACCOUNT_ID` と `ACCESS_SCOPE_JSON` を Environment Variables に登録し、トークン、本人メール、`ACCESS_EXPECTED_JSON` は Environment Secrets に限定する。#17 の cloudflare-builds-read / CLOUDFLARE_BUILDS_READ_TOKEN と分離する。
 
@@ -31,7 +31,7 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 
 ## 実行と判定
 
-- 初回は mode で scope を明示する。共通3項目（アカウント、本人メール、専用トークン）と ACCESS_SCOPE_JSON のみを使用する。アプリ名の完全一致が1件で、指定ホスト・パス、一意な IdP 参照、単独利用の Allow、本人メールのみを確認する。API から得た ID 等は処理内で一覧と詳細の整合性・型の検証だけに使用する。照合スクリプトの出力は固定の SCOPE OK と件数、または STOP と固定コードのみ。候補の保存や受け渡しは行わない。Google IdP の種別と有効性、実際の経路は管理者の別確認が必要。
+- 初回は mode で scope を明示する。共通3項目（アカウント、本人メール、専用トークン）と ACCESS_SCOPE_JSON のみを使用する。アプリ名の完全一致が1件で、指定ホスト・パス、一意な IdP 参照、単独利用の Allow、本人メールのみ、および指定 IdP でのログイン方法のみを確認する。API から得た ID 等は処理内で一覧と詳細の整合性・型の検証だけに使用する。照合スクリプトの出力は固定の SCOPE OK と件数、または STOP と固定コードのみ。候補の保存や受け渡しは行わない。Google IdP の種別と有効性、実際の経路は管理者の別確認が必要。
 - 通常は mode の既定値 compare で共通3項目と ACCESS_EXPECTED_JSON（本人が意図した設定と照合して記録した11項目）を使用する。初回成功は11項目の一致を意味しない。未設定時に別モードへ自動移行しない。手動入力欄に実値を入れない。
 
 - PR では Node 26 で `node --test infra/access/audit.test.mjs`。標準 fetch の代わりにローカルの固定応答を使用し、資格情報は不要。
@@ -40,9 +40,9 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 - ジョブ間で渡すのは用途、run ID、コミット、アカウント、Worker ID、HTTPS ホストと取得時刻（分）から作る SHA-256 のみ。続く照合では、一覧・詳細のそれぞれで Worker の domain と self_hosted_domains が両方欠ける場合だけ、ルート限定で現在の分と直前9分の証拠を照合する。明示された矛盾は拒否する。期限切れなら新規に手動起動する。
 - 対象 SHA を checkout し、依存追加なしで `node infra/access/audit.mjs` を実行。専用の環境値はこのステップだけに渡す。PR の checkout、成果物、入力 JSON は使わない。
 - 公式 API の https://api.cloudflare.com/client/v4/accounts/{account_id}/access/ 配下で [apps 一覧](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/list/)、[apps/{application_id}](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/get/)、[policies/{policy_id}](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/) を GET する。リダイレクト禁止、各15秒。IdP 設定や OAuth 資格情報は取得しない。
-- 一覧と詳細の両方で対象、名称、宛先、許可 IdP 1件、リダイレクト、セッション、ポリシー紐付けと順位を比較。ポリシーは reusable、app_count が1、allow、include が厳密に単一 email、require と exclude は明示的な空配列。追加の承認・分離・理由要求や OPTIONS バイパスが有効なら停止。
+- 一覧と詳細の両方で対象、名称、宛先、許可 IdP 1件、リダイレクト、セッション、ポリシー紐付けと順位を比較。ポリシーは reusable、app_count が1、allow、include が厳密に単一 email、require は [GET 応答形式](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/)の `login_method.id` がアプリの唯一の許可 IdP と厳密に一致する単一規則、exclude は明示的な空配列。compare では独立して記録した Google IdP ID を照合する。scope は ID の一致だけを確認し、IdP が実際に Google であることは管理者が確認する。追加の承認・分離・理由要求や OPTIONS バイパスが有効なら停止。
 - 終了0の **MATCH: checked fields only** は比較項目だけの一致。IdP の稼働、別ゾーン、一覧から不可視の設定、Worker 実ルート、セッションや実効的な認可は証明しない。API の実際の返却形式も初回実測待ち。
-- 終了1の **STOP** は未確認。scope モードのコードは停止段階を示し、原因を断定しない。`INPUT` は入力、`API` は各 GET の通信・応答形式、`INVENTORY` は一覧の完全性、`TARGET` は対象の特定・経路・関連付け、`WORKER_HOST` は Worker のホスト確認に必要な上位フィールドが両方欠落。最終照合の `POLICY_*` は不一致または項目不足の分類だけを返す。`POLICY_SHAPE` は比較形式、`POLICY_APP` はアプリ、`POLICY_IDP` は IdP 参照、`POLICY_SESSION` はリダイレクトとセッション、`POLICY_OPTIONS` はバイパス等、`POLICY_BINDING` と `POLICY_BINDING_FIELDS` は紐付けとその整合性、`POLICY_DECISION` は判定の種類、`POLICY_REUSE` は再利用・利用件数、`POLICY_INCLUDE` は許可対象、`POLICY_FILTERS_REQUIRE_<状態>_EXCLUDE_<状態>` は必須・除外規則それぞれの形式を指す。状態は `EMPTY`（空配列）、`MISSING`（項目なし）、`NULL`（null）、`TYPE`（想定外の型）、`NONEMPTY`（規則あり）。両方が空配列の場合だけ照合を続ける。返却が不正な場合は `POLICY_CHECK` で停止する。
+- 終了1の **STOP** は未確認。scope モードのコードは停止段階を示し、原因を断定しない。`INPUT` は入力、`API` は各 GET の通信・応答形式、`INVENTORY` は一覧の完全性、`TARGET` は対象の特定・経路・関連付け、`WORKER_HOST` は Worker のホスト確認に必要な上位フィールドが両方欠落。最終照合の `POLICY_*` は不一致または項目不足の分類だけを返す。`POLICY_SHAPE` は比較形式、`POLICY_APP` はアプリ、`POLICY_IDP` は IdP 参照、`POLICY_SESSION` はリダイレクトとセッション、`POLICY_OPTIONS` はバイパス等、`POLICY_BINDING` と `POLICY_BINDING_FIELDS` は紐付けとその整合性、`POLICY_DECISION` は判定の種類、`POLICY_REUSE` は再利用・利用件数、`POLICY_INCLUDE` は許可対象、`POLICY_FILTERS_REQUIRE_<状態>_EXCLUDE_<状態>` は必須・除外規則それぞれの形式を指す。状態は `EMPTY`（空配列）、`MISSING`（項目なし）、`NULL`（null）、`TYPE`（想定外の型）、`NONEMPTY`（規則あり）、`MATCH`（Require が期待するログイン方法1件のみ）。Require が `MATCH` かつ Exclude が `EMPTY` の場合だけ照合を続ける。返却が不正な場合は `POLICY_CHECK` で停止する。
 - compare モードの inputs は入力、scope は一覧の件数・ページ情報不足、複数ページ、同一ホスト、他 Worker や不明なアプリなど。drift or incomplete fields は差分または必要項目不足。invalid input or API failure は JSON 不正、403、429、タイムアウト、API エラー等。値や応答本文は表示しない。権限やレスポンス仕様を非公開で点検し、不明なら停止を維持する。別トークンへの切替や自動修正は行わない。
 
 ## Google OAuth の手動設定手順
