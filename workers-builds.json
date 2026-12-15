@@ -4,7 +4,7 @@
     "branch_includes": ["main"],
     "branch_excludes": [],
     "path_includes": ["*"],
-    "path_excludes": [],
+    "path_excludes": ["__iac-builds-smoke-20261215-2303/**"],
     "root_directory": "/",
     "build_caching_enabled": true,
     "build_command": "pnpm run build",
