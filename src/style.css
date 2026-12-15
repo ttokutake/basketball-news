@@ -30,6 +30,53 @@ a:focus-visible {
   outline: 3px solid #3766b6;
   outline-offset: 3px;
 }
+.language {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  color: #49505d;
+  font-size: 0.875rem;
+}
+article .language {
+  justify-content: flex-start;
+}
+.language label,
+.language button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  border: 1px solid #d9dbe0;
+  border-radius: 0.65rem;
+  background: white;
+  color: #254f91;
+  position: relative;
+}
+.language label svg {
+  position: absolute;
+  left: 0.7rem;
+  pointer-events: none;
+}
+.language select {
+  width: 7.5rem;
+  min-height: 44px;
+  padding-left: 2.3rem;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.language select:focus-visible {
+  outline: 3px solid #3766b6;
+  outline-offset: 3px;
+}
+.language :disabled {
+  cursor: wait;
+}
+
 .headlines {
   list-style: none;
   padding: 0;
