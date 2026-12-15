@@ -20,6 +20,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.repository == 'ttokutake/basketball-news' &&
+      github.actor == 'ttokutake' && github.actor_id == '8026028' &&
+      github.triggering_actor == github.actor &&
       github.event.repository.default_branch == 'main' &&
       github.ref == 'refs/heads/main' && github.ref_protected && inputs.reviewed
     environment: cloudflare-access-read
@@ -38,9 +40,9 @@ jobs:
       - name: Check reviewed Access scope or baseline
         env:
           ACCESS_REVIEWED: ${{ inputs.reviewed }}
-          ACCESS_ACCOUNT_ID: ${{ secrets.ACCESS_ACCOUNT_ID }}
+          ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
           ACCESS_MODE: ${{ inputs.mode }}
-          ACCESS_SCOPE_JSON: ${{ inputs.mode == 'scope' && secrets.ACCESS_SCOPE_JSON || '' }}
+          ACCESS_SCOPE_JSON: ${{ inputs.mode == 'scope' && vars.ACCESS_SCOPE_JSON || '' }}
           ACCESS_EXPECTED_JSON: ${{ inputs.mode == 'compare' && secrets.ACCESS_EXPECTED_JSON || '' }}
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
