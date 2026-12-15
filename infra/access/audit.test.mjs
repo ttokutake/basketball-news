@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 import { audit } from "./audit.mjs";
+import { openSelection } from "./receive-candidate.mjs";
+import { seal } from "./seal-candidate.mjs";
 import { lookup, verified } from "./worker.mjs";
 
 const id = (n) => `00000000-0000-4000-8000-00000000000${n}`;
@@ -48,10 +51,10 @@ function fixture() {
   const apps = [app];
   const info = { page: 1, total_pages: 1, count: 1, total_count: 1 };
   const calls = [];
-  async function run(transform = (x) => x) {
+  async function run(transform = (x) => x, check = audit) {
     if (env.ACCESS_MODE !== "scope")
       env.ACCESS_EXPECTED_JSON = JSON.stringify(expected);
-    return audit(env, async (url, opts) => {
+    return check(env, async (url, opts) => {
       calls.push([
         url,
         opts.method,
@@ -528,6 +531,40 @@ test("an inline login method rule must agree with the reusable policy", async ()
   const f = scope();
   f.app.policies[0].require = [{ login_method: { id: id(4) } }];
   assert.equal(await f.run(), "STOP: POLICY_BINDING_FIELDS");
+});
+
+test("candidate seals only the verified template fields and binds run identity", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+    modulusLength: 3072,
+  });
+  const f = scope();
+  const sha = "a".repeat(40);
+  const run = 1234;
+  Object.assign(f.env, {
+    GITHUB_SHA: sha,
+    GITHUB_RUN_ID: String(run),
+    RECIPIENT: publicKey
+      .export({ type: "spki", format: "der" })
+      .toString("base64url"),
+  });
+  const bytes = await f.run(undefined, seal);
+  assert.deepEqual(
+    JSON.parse(openSelection(bytes, privateKey, sha, run)),
+    f.expected,
+  );
+  assert.throws(() => openSelection(bytes, privateKey, sha, run + 1));
+  assert.throws(() => openSelection(bytes, privateKey, "b".repeat(40), run));
+  bytes[bytes.length - 1] ^= 1;
+  assert.throws(() => openSelection(bytes, privateKey, sha, run));
+
+  f.policy.require = [];
+  f.calls.length = 0;
+  await assert.rejects(f.run(undefined, seal), { message: "" });
+  assert.equal(f.calls.length, 3);
+  f.calls.length = 0;
+  f.env.RECIPIENT = "bad-value";
+  await assert.rejects(f.run(undefined, seal));
+  assert.equal(f.calls.length, 0);
 });
 
 const runContext = {
