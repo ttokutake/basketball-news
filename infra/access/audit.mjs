@@ -52,7 +52,10 @@ function unrelated(app, e) {
     !Array.isArray(app.destinations) ||
     !app.destinations.length ||
     !Array.isArray(app.policies) ||
-    !app.policies.every((p) => text(p?.id, uuid) && p.id !== e.policy_id)
+    !app.policies.every(
+      (p) =>
+        text(p?.id, uuid) && p.id.toLowerCase() !== e.policy_id.toLowerCase(),
+    )
   )
     return false;
   const separate = (uri) =>
@@ -77,7 +80,8 @@ function matches(app, policy, e, email) {
     equal(app.allowed_idps, [e.google_idp_id]) &&
     app.auto_redirect_to_identity === e.auto_redirect &&
     app.session_duration === e.session_duration &&
-    (app.options_preflight_bypass ?? false) === false &&
+    (app.options_preflight_bypass === undefined ||
+      app.options_preflight_bypass === false) &&
     [binding, policy].every((p) =>
       [
         "approval_required",
@@ -95,9 +99,15 @@ function matches(app, policy, e, email) {
     equal(policy.include, [{ email: { email } }]) &&
     equal(policy.require, []) &&
     equal(policy.exclude, []) &&
-    ["decision", "name", "include", "require", "exclude", "reusable"].every(
-      (k) => !(k in binding) || equal(binding[k], policy[k]),
-    )
+    [
+      "decision",
+      "name",
+      "include",
+      "require",
+      "exclude",
+      "reusable",
+      "app_count",
+    ].every((k) => !(k in binding) || equal(binding[k], policy[k]))
   );
 }
 
@@ -143,7 +153,7 @@ export async function audit(env, request = fetch) {
       info.count !== apps.length ||
       info.total_count !== apps.length ||
       !apps.every((a) => text(a?.id, uuid)) ||
-      new Set(apps.map((a) => a.id)).size !== apps.length ||
+      new Set(apps.map((a) => a.id.toLowerCase())).size !== apps.length ||
       !apps.some((a) => a.id === e.application_id) ||
       !apps.every((a) => a.id === e.application_id || unrelated(a, e))
     )

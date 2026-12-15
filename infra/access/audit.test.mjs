@@ -211,3 +211,33 @@ test("refusals, malformed responses and exceptions never echo data", async () =>
     assert.equal(f.calls.length, 1);
   }
 });
+
+test("other hosts cannot share the policy under a case variant UUID", async () => {
+  const f = fixture();
+  f.expected.policy_id = f.policy.id = f.app.policies[0].id = id("a");
+  f.apps.push({
+    ...f.app,
+    id: id(5),
+    domain: "other.example.org",
+    destinations: [{ type: "public", uri: "other.example.org" }],
+    policies: [{ id: f.policy.id.toUpperCase() }],
+  });
+  f.info.count = f.info.total_count = 2;
+  assert.equal(await f.run(), "STOP: scope");
+  assert.equal(f.calls.length, 1);
+});
+
+test("inconsistent binding and invalid bypass metadata stop comparison", async () => {
+  for (const change of [
+    (app) => {
+      app.policies[0].app_count = 2;
+    },
+    (app) => {
+      app.options_preflight_bypass = null;
+    },
+  ]) {
+    const f = fixture();
+    change(f.app);
+    assert.equal(await f.run(), "STOP: drift or incomplete fields");
+  }
+});
