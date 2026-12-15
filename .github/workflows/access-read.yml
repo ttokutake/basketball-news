@@ -38,7 +38,7 @@ jobs:
       - name: Check reviewed Access scope or baseline
         env:
           ACCESS_REVIEWED: ${{ inputs.reviewed }}
-          ACCESS_ACCOUNT_ID: ${{ secrets.ACCESS_ACCOUNT_ID }}
+          ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
           ACCESS_MODE: ${{ inputs.mode }}
           ACCESS_SCOPE_JSON: ${{ inputs.mode == 'scope' && secrets.ACCESS_SCOPE_JSON || '' }}
           ACCESS_EXPECTED_JSON: ${{ inputs.mode == 'compare' && secrets.ACCESS_EXPECTED_JSON || '' }}
