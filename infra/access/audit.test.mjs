@@ -358,11 +358,61 @@ test("no mode fallback or GET for invalid private inputs", async () => {
   f.env.ACCESS_MODE = "compare";
   assert.match(await audit(f.env, () => assert.fail()), /^STOP:/);
 });
-test("scope handles denial without disclosing the body", async () => {
-  const f = scope();
-  assert.equal(
-    await f.run(() => ({ status: 403 })),
-    "STOP: invalid input or API failure",
-  );
-  assert.equal(f.calls.length, 1);
+test("scope reports only fixed stages and stops at the same GET", async () => {
+  const cases = [
+    [
+      "INPUT",
+      0,
+      (f) => {
+        f.env.ACCESS_SCOPE_JSON = "private-invalid";
+      },
+    ],
+    ["API", 1, null, () => ({ status: 403, body: "private" })],
+    [
+      "API",
+      1,
+      null,
+      () => ({
+        status: 200,
+        json: () => {
+          throw Error("private");
+        },
+      }),
+    ],
+    [
+      "INVENTORY",
+      1,
+      (f) => {
+        f.info.total_pages = 2;
+      },
+    ],
+    [
+      "TARGET",
+      1,
+      (f) => {
+        f.apps.push({ ...f.app, id: id(6) });
+        f.info.count = f.info.total_count = 2;
+      },
+    ],
+    [
+      "WORKER_HOST",
+      1,
+      (f) => {
+        delete f.app.domain;
+      },
+    ],
+    [
+      "POLICY_CHECK",
+      3,
+      (f) => {
+        f.policy.decision = "deny";
+      },
+    ],
+  ];
+  for (const [code, count, change, transform] of cases) {
+    const f = scope();
+    change?.(f);
+    assert.equal(await f.run(transform), `STOP: ${code}`);
+    assert.equal(f.calls.length, count);
+  }
 });
