@@ -308,7 +308,7 @@ test("initial read stops on ambiguous targets, incomplete data and API errors wi
         p.errors.push("private");
       },
       (p) => {
-        delete p.result_info;
+        p.result_info = { page: 1, count: 1, per_page: 1 };
       },
       (p) => {
         p.result_info.total_pages = 2;
@@ -333,10 +333,10 @@ test("initial read stops on ambiguous targets, incomplete data and API errors wi
         p.result[0].external_script_id = "other";
       },
       (p) => {
-        p.result[0].trigger_name = "other";
+        p.result[0].trigger_name = 123;
       },
       (p) => {
-        delete p.result[0].trigger_uuid;
+        p.result[0].trigger_uuid = "invalid";
       },
       (p) => {
         p.result[0].deleted_on = "today";
@@ -365,21 +365,37 @@ test("initial read stops on ambiguous targets, incomplete data and API errors wi
       initial,
     );
     assert.equal(calls, 1);
-    assert.deepEqual(result, {
-      code: 2,
-      message: "STOP: initial read unverified",
-    });
+    assert.equal(result.code, 2);
+    assert.match(
+      result.message,
+      /^STOP: builds (HTTP 403|network|incomplete|target)$/,
+    );
   }
 });
 
-function searchResponse() {
+function workerList() {
   return {
-    ...initialResponse(),
+    success: true,
+    errors: [],
     result: [
-      { script_name: "basketball-news", id: tag, environment_is_default: true },
+      { id: "basketball-news-preview", tag: "d".repeat(32) },
+      { id: "basketball-news", tag },
     ],
   };
 }
+
+test("Builds accepts an unpaginated result with optional display metadata", async () => {
+  for (const name of [undefined, "Production Deploy"]) {
+    const p = initialResponse();
+    delete p.result_info;
+    delete p.result[0].trigger_uuid;
+    p.result[0].trigger_name = name;
+    assert.equal(
+      (await inspect(readEnv, () => Response.json(p), initial)).code,
+      0,
+    );
+  }
+});
 test("missing tag resolves in memory before the scoped trigger GET", async () => {
   for (const supplied of ["", undefined]) {
     const calls = [];
@@ -394,17 +410,14 @@ test("missing tag resolves in memory before the scoped trigger GET", async () =>
           options.body,
         ]);
         return Response.json(
-          calls.length === 1 ? searchResponse() : initialResponse(),
+          calls.length === 1 ? workerList() : initialResponse(),
         );
       },
       initial,
     );
     assert.deepEqual(
       calls,
-      [
-        "workers/scripts-search?name=basketball-news&page=1&per_page=20",
-        `builds/workers/${tag}/triggers`,
-      ].map((path) => [
+      ["workers/scripts", `builds/workers/${tag}/triggers`].map((path) => [
         `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/${path}`,
         "GET",
         "error",
@@ -418,87 +431,107 @@ test("missing tag resolves in memory before the scoped trigger GET", async () =>
     });
   }
 });
-test("failed or ambiguous Worker searches stop before the trigger request", async () => {
-  const replies = [
-    () => new Response("private", { status: 403 }),
-    () => new Response("private", { status: 429 }),
-    () => new Response("private"),
-    () => {
-      throw new Error("private");
+test("invalid Worker lists never reach Builds", async () => {
+  for (const mutate of [
+    (p) => {
+      p.result = [];
     },
-    ...[
-      (p) => {
-        p.success = false;
-      },
-      (p) => {
-        p.errors = ["private"];
-      },
-      (p) => {
-        delete p.result_info;
-      },
-      (p) => {
-        p.result_info.total_pages = 2;
-      },
-      (p) => {
-        delete p.result_info.total_count;
-      },
-      (p) => {
-        p.result_info.page = 2;
-      },
-      (p) => {
-        p.result = [];
-      },
-      (p) => {
-        p.result.push(p.result[0]);
-        p.result_info.count = p.result_info.total_count = 2;
-      },
-      (p) => {
-        p.result[0].script_name = "basketball-news-preview";
-      },
-      (p) => {
-        p.result[0].environment_is_default = false;
-      },
-      (p) => {
-        p.result[0].service_name = "other";
-      },
-      (p) => {
-        delete p.result[0].id;
-      },
-      (p) => {
-        p.result[0].id = "../private";
-      },
-    ].map((change) => () => {
-      const p = searchResponse();
-      change(p);
-      return Response.json(p);
-    }),
-  ];
-  for (const reply of replies) {
-    const calls = [];
-    const result = await inspect(
+    (p) => {
+      p.result.push({ ...p.result[1], tag: "f".repeat(32) });
+    },
+    (p) => {
+      p.result[1].id = "basketball-news-preview";
+    },
+    (p) => {
+      p.result[1].tag = "../private";
+    },
+    (p) => {
+      p.result[0].tag = tag;
+    },
+    (p) => {
+      delete p.result[0].id;
+    },
+    (p) => {
+      p.result_info = { page: 1, total_pages: 2 };
+    },
+    (p) => {
+      p.result_info = { total_count: 2000, count: 2 };
+    },
+    (p) => {
+      p.result_info = { page: 2, total_count: 2 };
+    },
+    (p) => {
+      p.result_info = { count: 1, total_pages: 1 };
+    },
+    (p) => {
+      p.result_info = { per_page: 1, total_pages: 1 };
+    },
+    (p) => {
+      p.result_info = {};
+    },
+    (p) => {
+      p.errors = ["private"];
+    },
+    (p) => {
+      p.success = false;
+    },
+  ]) {
+    const p = workerList();
+    mutate(p);
+    let calls = 0;
+    const r = await inspect(
       { ...readEnv, CLOUDFLARE_WORKER_TAG: "" },
-      (url, options) => {
-        calls.push([new URL(url).pathname, options.method]);
-        return reply();
+      () => {
+        calls++;
+        return Response.json(p);
       },
       initial,
     );
-    assert.deepEqual(calls, [
+    assert.equal(calls, 1);
+    assert.equal(r.code, 2);
+    assert.match(r.message, /^STOP: workers (incomplete|target)$/);
+  }
+});
+test("diagnostics identify stage and failure without response text", async () => {
+  for (const stage of ["workers", "builds"]) {
+    for (const [reason, reply] of [
+      ["HTTP 401", () => new Response("private", { status: 401 })],
+      ["HTTP 403", () => new Response("private", { status: 403 })],
+      ["HTTP other", () => new Response("private", { status: 429 })],
+      ["incomplete", () => new Response("private")],
       [
-        `/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts-search`,
-        "GET",
+        "network",
+        () => {
+          throw new Error("private");
+        },
       ],
-    ]);
-    assert.deepEqual(result, {
-      code: 2,
-      message: "STOP: worker lookup unverified",
-    });
+      [
+        "timeout",
+        () => {
+          throw new DOMException("private", "TimeoutError");
+        },
+      ],
+    ]) {
+      let calls = 0;
+      const r = await inspect(
+        { ...readEnv, CLOUDFLARE_WORKER_TAG: "" },
+        () => {
+          calls++;
+          if (stage === "builds" && calls === 1)
+            return Response.json(workerList());
+          return reply();
+        },
+        initial,
+      );
+      assert.equal(calls, stage === "workers" ? 1 : 2);
+      assert.deepEqual(r, { code: 2, message: `STOP: ${stage} ${reason}` });
+    }
   }
 });
 test("resolved tag must match trigger metadata", async () => {
   const trigger = initialResponse();
   trigger.result[0].external_script_id = "c".repeat(32);
-  const replies = [searchResponse(), trigger];
+  const replies = [workerList(), trigger];
   assert.equal(
     (
       await inspect(
