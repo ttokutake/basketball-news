@@ -46,3 +46,7 @@ Cloudflare AccessのWorker単位の「All traffic」で画面とAPIを一括保�
 ローカルのE2Eは `pnpm build` と `pnpm exec playwright install chromium` のあとに実行します。E2Eのプレビューは固定データを使うため、外部フィードの更新や稼働状況に左右されません。
 
 GitHub Actionsの `verify` は整形・lint、型チェック、単体・結合テストとカバレッジ、ビルド、Chromium E2Eをまとめます。PRではDependency Reviewも実行します。CodeQLはTypeScript・JavaScriptとGitHub Actionsを解析します。依存の更新はRenovateの設定を使います。
+
+`main` へのPRには、必須チェック `verify` に加えて [CodeQL merge protection](https://github.com/ttokutake/basketball-news/rules/29561048) が適用されます。CodeQLの解析ジョブが成功しても、PRの変更で下記のしきい値に該当するアラートが検出されるとマージできません。解析中や結果が届いていない場合もマージは保留されます。
+
+設定を再現するには、リポジトリの **Settings → Rules → Rulesets** でブランチルールセットを作成し、対象を `main`、Enforcement status を **Active** にします。**Require code scanning results** で **CodeQL** を選び、**Security alerts** を **High or higher**、**Alerts** を **Errors** に設定して保存します。
