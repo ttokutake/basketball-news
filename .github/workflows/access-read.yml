@@ -7,12 +7,20 @@ on:
         type: choice
         required: true
         default: compare
-        options: [compare, scope]
+        options: [compare, scope, candidate]
       reviewed:
         description: Confirmed dedicated scope, Google IdP test and policy ownership in dashboard
         type: boolean
         required: true
         default: false
+      revision:
+        description: Exact protected main SHA (candidate only)
+        type: string
+        required: false
+      recipient:
+        description: Ephemeral RSA public key (candidate only)
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
@@ -21,11 +29,12 @@ jobs:
       proof: ${{ steps.confirm.outputs.proof }}
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
-      github.repository == 'ttokutake/basketball-news' &&
+      github.repository == 'ttokutake/basketball-news' && github.repository_id == '1488747351' &&
       github.actor == 'ttokutake' && github.actor_id == '8026028' &&
       github.triggering_actor == github.actor &&
       github.event.repository.default_branch == 'main' &&
-      github.ref == 'refs/heads/main' && github.ref_protected && inputs.reviewed
+      github.ref == 'refs/heads/main' && github.ref_protected && inputs.reviewed &&
+      (inputs.mode != 'candidate' || (github.sha == inputs.revision && inputs.recipient != ''))
     environment: cloudflare-builds-read
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -53,11 +62,12 @@ jobs:
     if: >-
       needs.worker.outputs.proof != '' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
-      github.repository == 'ttokutake/basketball-news' &&
+      github.repository == 'ttokutake/basketball-news' && github.repository_id == '1488747351' &&
       github.actor == 'ttokutake' && github.actor_id == '8026028' &&
       github.triggering_actor == github.actor &&
       github.event.repository.default_branch == 'main' &&
-      github.ref == 'refs/heads/main' && github.ref_protected && inputs.reviewed
+      github.ref == 'refs/heads/main' && github.ref_protected && inputs.reviewed &&
+      (inputs.mode != 'candidate' || (github.sha == inputs.revision && inputs.recipient != ''))
     environment: cloudflare-access-read
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -72,6 +82,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Check reviewed Access scope or baseline
+        if: inputs.mode != 'candidate'
         env:
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
           ACCESS_REVIEWED: ${{ inputs.reviewed }}
@@ -82,3 +93,21 @@ jobs:
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
         run: node infra/access/audit.mjs
+      - name: Seal reviewed-scope candidate to the ephemeral owner key
+        if: inputs.mode == 'candidate'
+        env:
+          WORKER_PROOF: ${{ needs.worker.outputs.proof }}
+          ACCESS_REVIEWED: ${{ inputs.reviewed }}
+          ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
+          ACCESS_SCOPE_JSON: ${{ vars.ACCESS_SCOPE_JSON }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
+          RECIPIENT: ${{ inputs.recipient }}
+        run: node infra/access/seal-candidate.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.mode == 'candidate'
+        with:
+          name: access-sealed
+          path: ${{ runner.temp }}/access.sealed
+          retention-days: 1
+          if-no-files-found: error

@@ -1,6 +1,6 @@
 # Cloudflare Access の読み取り照合
 
-**本番未照合。** [空の形式見本](expected.example.json)は実測値を含まない。実値は管理者が非公開で決める。対象はアカウント配下の専用 self_hosted アプリと、それだけが使用する再利用可能なポリシー各1件。設定変更・同期・永続化は行わない。現在の構成が合わなければ照合を止め、実装の対応範囲を再検討する。照合のために保護を緩めない。
+**初回の本番スコープ確認済み。基準値との11項目比較は別途必要。** [空の形式見本](expected.example.json)は実測値を含まない。実値は管理者が非公開で決める。対象はアカウント配下の専用 self_hosted アプリと、それだけが使用する再利用可能なポリシー各1件。設定変更・同期・永続化は行わない。現在の構成が合わなければ照合を止め、実装の対応範囲を再検討する。照合のために保護を緩めない。
 
 ## 初回準備と設定変更時の確認
 
@@ -41,9 +41,17 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 - 対象 SHA を checkout し、依存追加なしで `node infra/access/audit.mjs` を実行。専用の環境値はこのステップだけに渡す。PR の checkout、成果物、入力 JSON は使わない。
 - 公式 API の https://api.cloudflare.com/client/v4/accounts/{account_id}/access/ 配下で [apps 一覧](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/list/)、[apps/{application_id}](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/get/)、[policies/{policy_id}](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/) を GET する。リダイレクト禁止、各15秒。IdP 設定や OAuth 資格情報は取得しない。
 - 一覧と詳細の両方で対象、名称、宛先、許可 IdP 1件、リダイレクト、セッション、ポリシー紐付けと順位を比較。ポリシーは reusable、app_count が1、allow、include が厳密に単一 email、require は [GET 応答形式](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/)の `login_method.id` がアプリの唯一の許可 IdP と厳密に一致する単一規則、exclude は明示的な空配列。compare では独立して記録した Google IdP ID を照合する。scope は ID の一致だけを確認し、IdP が実際に Google であることは管理者が確認する。追加の承認・分離・理由要求や OPTIONS バイパスが有効なら停止。
-- 終了0の **MATCH: checked fields only** は比較項目だけの一致。IdP の稼働、別ゾーン、一覧から不可視の設定、Worker 実ルート、セッションや実効的な認可は証明しない。API の実際の返却形式も初回実測待ち。
+- 終了0の **MATCH: checked fields only** は比較項目だけの一致。IdP の稼働、別ゾーン、一覧から不可視の設定、Worker 実ルート、セッションや実効的な認可は証明しない。
 - 終了1の **STOP** は未確認。scope モードのコードは停止段階を示し、原因を断定しない。`INPUT` は入力、`API` は各 GET の通信・応答形式、`INVENTORY` は一覧の完全性、`TARGET` は対象の特定・経路・関連付け、`WORKER_HOST` は Worker のホスト確認に必要な上位フィールドが両方欠落。最終照合の `POLICY_*` は不一致または項目不足の分類だけを返す。`POLICY_SHAPE` は比較形式、`POLICY_APP` はアプリ、`POLICY_IDP` は IdP 参照、`POLICY_SESSION` はリダイレクトとセッション、`POLICY_OPTIONS` はバイパス等、`POLICY_BINDING` と `POLICY_BINDING_FIELDS` は紐付けとその整合性、`POLICY_DECISION` は判定の種類、`POLICY_REUSE` は再利用・利用件数、`POLICY_INCLUDE` は許可対象、`POLICY_FILTERS_REQUIRE_<状態>_EXCLUDE_<状態>` は必須・除外規則それぞれの形式を指す。状態は `EMPTY`（空配列）、`MISSING`（項目なし）、`NULL`（null）、`TYPE`（想定外の型）、`NONEMPTY`（規則あり）、`MATCH`（Require が期待するログイン方法1件のみ）。Require が `MATCH` かつ Exclude が `EMPTY` の場合だけ照合を続ける。返却が不正な場合は `POLICY_CHECK` で停止する。
 - compare モードの inputs は入力、scope は一覧の件数・ページ情報不足、複数ページ、同一ホスト、他 Worker や不明なアプリなど。drift or incomplete fields は差分または必要項目不足。invalid input or API failure は JSON 不正、403、429、タイムアウト、API エラー等。値や応答本文は表示しない。権限やレスポンス仕様を非公開で点検し、不明なら停止を維持する。別トークンへの切替や自動修正は行わない。
+
+## 初回の基準値候補を非公開で確認
+
+1. 基準にする11項目をダッシュボードで確認し、意図した値を空の形式見本から手元で作る。手入力を減らす場合は、同じ scope 確認を通った値を**候補**として受け取れる。候補を無条件に基準にしない。
+2. 受け取る場合は、GitHubの所有者として認証済みの自分だけのPCで、レビュー済みの保護 main を指定したSHAでチェックアウトして `node infra/access/receive-candidate.mjs <SHA> --reviewed-scope` を実行する。Node 26 と GitHub CLI が必要。ダッシュボードで対象とポリシーを確認済みの場合だけ指定する。
+3. 受信時だけ生成した非公開鍵はメモリに置く。対象リポジトリ・所有者・保護 main・SHA・実行IDを確認し、1日で失効する暗号文だけを受け取る。復号した `review.json` をPC上だけで開き、ダッシュボードの設定と照らし合わせる。公開ログ・PR・共有ファイル・チャットに転記しない。
+4. 11項目が意図どおりと所有者が確認した後だけ、同じ `cloudflare-access-read` Environment の Secret `ACCESS_EXPECTED_JSON` に登録する。手元のファイルを GitHub CLI の標準入力に渡す場合は `gh secret set ACCESS_EXPECTED_JSON --env cloudflare-access-read --repo ttokutake/basketball-news` を使い、値をコマンド引数に含めない。暗号化候補の処理は自動登録しない。登録後は手元の確認ファイルを削除する。
+5. 通常の `compare` を保護 main で実行する。候補の取得や scope 成功だけを比較成功とみなさない。初回比較が済んだら候補取得経路を削除し、既存の呼び出し・資格情報を増やさない。
 
 ## Google OAuth の手動設定手順
 
