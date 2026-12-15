@@ -16,25 +16,49 @@ export function valid(value, type) {
     : typeof value === type;
 }
 
-const failed = { code: 2, message: "STOP: initial read unverified" };
+const stop = (reason) => ({ code: 2, message: `STOP: ${reason}` });
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const validId = (id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
 
-async function lookupTag(get) {
-  const worker = await get(
-    "workers/scripts-search?name=basketball-news&page=1&per_page=20",
+// Both list endpoints have no page parameter. Reject evidence of truncation.
+function complete(info, size) {
+  if (info === undefined) return true;
+  return (
+    info !== null &&
+    typeof info === "object" &&
+    !Array.isArray(info) &&
+    (info.page === undefined || info.page === 1) &&
+    (info.count === undefined || info.count === size) &&
+    (info.total_count === undefined || info.total_count === size) &&
+    (info.total_pages === undefined || info.total_pages === 1) &&
+    (info.per_page === undefined ||
+      (Number.isSafeInteger(info.per_page) &&
+        info.per_page > 0 &&
+        info.per_page >= size)) &&
+    (info.total_count === size ||
+      info.total_pages === 1 ||
+      info.per_page > size)
   );
-  if (
-    worker?.script_name !== "basketball-news" ||
-    (worker.environment_is_default !== undefined &&
-      worker.environment_is_default !== true) ||
-    (worker.service_name !== undefined &&
-      worker.service_name !== "basketball-news") ||
-    !validId(worker.id)
-  )
-    return;
-  return worker.id;
+}
+
+function workerTag(rows) {
+  let tag;
+  const seen = new Set();
+  for (const row of rows) {
+    if (
+      typeof row?.id !== "string" ||
+      !row.id.trim() ||
+      !validId(row.tag) ||
+      seen.has(row.tag)
+    )
+      return;
+    seen.add(row.tag);
+    if (row.id !== "basketball-news") continue;
+    if (tag) return;
+    tag = row.tag;
+  }
+  return tag;
 }
 
 export async function inspect(env, request = fetch, config = declaration) {
@@ -52,7 +76,8 @@ export async function inspect(env, request = fetch, config = declaration) {
     typeof token !== "string" ||
     !/^\S+$/.test(token)
   )
-    return { code: 2, message: "STOP: initial read not run" };
+    return stop("input");
+  let stage = supplied ? "builds" : "workers";
   async function get(path) {
     const response = await request(
       `https://api.cloudflare.com/client/v4/accounts/${account}/${path}`,
@@ -63,60 +88,73 @@ export async function inspect(env, request = fetch, config = declaration) {
         signal: AbortSignal.timeout(20000),
       },
     );
-    if (response.status !== 200) return;
-    const {
-      success,
-      errors,
-      result,
-      result_info: info,
-    } = await response.json();
+    if (response.status !== 200) {
+      const reason =
+        response.status === 401
+          ? "HTTP 401"
+          : response.status === 403
+            ? "HTTP 403"
+            : "HTTP other";
+      return stop(`${stage} ${reason}`);
+    }
+    const body = await response.json();
     if (
-      success !== true ||
-      !Array.isArray(errors) ||
-      errors.length !== 0 ||
-      !Array.isArray(result) ||
-      result.length !== 1 ||
-      info?.page !== 1 ||
-      info.total_pages !== 1 ||
-      info.count !== 1 ||
-      info.total_count !== 1
+      body?.success !== true ||
+      !Array.isArray(body.errors) ||
+      body.errors.length !== 0 ||
+      !Array.isArray(body.result) ||
+      !complete(body.result_info, body.result.length)
     )
-      return;
-    return result[0];
+      return stop(`${stage} incomplete`);
+    return body.result;
   }
-  let lookingUp = !supplied;
-  const lookupFailed = { code: 2, message: "STOP: worker lookup unverified" };
   try {
-    const tag = supplied || (await lookupTag(get));
-    if (!tag) return lookupFailed;
-    lookingUp = false;
-    const row = await get(`builds/workers/${tag}/triggers`);
-    if (!row) return failed;
+    let tag = supplied;
+    if (!tag) {
+      const workers = await get("workers/scripts");
+      if (!Array.isArray(workers)) return workers;
+      tag = workerTag(workers);
+      if (!tag) return stop("workers target");
+    }
+    stage = "builds";
+    const triggers = await get(`builds/workers/${tag}/triggers`);
+    if (!Array.isArray(triggers)) return triggers;
+    if (triggers.length !== 1 || !triggers[0]) return stop("builds target");
+    const [row] = triggers;
     const repo = row.repo_connection;
     if (
       row.deleted_on != null ||
       row.external_script_id !== tag ||
-      row.trigger_name !== tag ||
-      typeof row.trigger_uuid !== "string" ||
-      !uuid.test(row.trigger_uuid) ||
+      (row.trigger_name !== undefined &&
+        (typeof row.trigger_name !== "string" || !row.trigger_name.trim())) ||
+      (row.trigger_uuid !== undefined &&
+        (typeof row.trigger_uuid !== "string" ||
+          !uuid.test(row.trigger_uuid))) ||
       repo?.provider_type !== "github" ||
       repo.deleted_on != null ||
       repo.provider_account_name !== "ttokutake" ||
-      repo.repo_name !== "basketball-news" ||
-      !Object.entries(fields).every(([key, type]) => valid(row[key], type))
+      repo.repo_name !== "basketball-news"
     )
-      return failed;
+      return stop("builds target");
+    if (!Object.entries(fields).every(([key, type]) => valid(row[key], type)))
+      return stop("builds incomplete");
     return {
       code: 0,
       message: "GET verified: one target, 8 field types; values not compared",
     };
-  } catch {
-    return lookingUp ? lookupFailed : failed;
+  } catch (error) {
+    const reason =
+      error?.name === "TimeoutError"
+        ? "timeout"
+        : error instanceof SyntaxError
+          ? "incomplete"
+          : "network";
+    return stop(`${stage} ${reason}`);
   }
 }
 if (import.meta.main) {
   const result =
-    process.argv.length === 2 ? await inspect(process.env) : failed;
+    process.argv.length === 2 ? await inspect(process.env) : stop("input");
   console.log(result.message);
   process.exitCode = result.code;
 }
