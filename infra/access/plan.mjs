@@ -1,4 +1,9 @@
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  lstatSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { audit } from "./audit.mjs";
@@ -8,7 +13,11 @@ import {
   checked as guard,
   preserve,
   preserveIntent,
+  recoverShortening,
+  shorten,
+  shorteningFingerprint,
   stageBackup,
+  stageShortening,
 } from "./preserve.mjs";
 import { verified } from "./worker.mjs";
 
@@ -277,10 +286,17 @@ async function denyUnauthenticated(host, request = fetch) {
   }
 }
 
-async function checkedSnapshot(env, event, base, request = fetch) {
+async function checkedSnapshot(env, event, base, post, request = fetch) {
   const operation = preserveIntent(env, event);
+  const duration = intent(base);
+  const shortening =
+    operation?.mode.endsWith("shortening") ||
+    operation?.mode === "shorten-production" ||
+    operation?.mode === "restore-approved-shortening";
   guard(
-    operation && intent(base) === "preserve" && env.ACCESS_MODE === "compare",
+    operation &&
+      (shortening ? duration !== "preserve" : duration === "preserve") &&
+      env.ACCESS_MODE === "compare",
   );
   const expected = JSON.parse(env.ACCESS_EXPECTED_JSON);
   guard(
@@ -289,6 +305,7 @@ async function checkedSnapshot(env, event, base, request = fetch) {
       operation.scope.policy === expected.policy_id,
   );
   let proof;
+  let planned;
   await audit(env, request, (policy, bindings) => {
     guard(
       !bindings.some(
@@ -296,66 +313,190 @@ async function checkedSnapshot(env, event, base, request = fetch) {
       ),
     );
     proof = fingerprint(operation.scope, policy);
+    if (shortening && !post && operation.mode !== "restore-approved-shortening")
+      planned = shorteningFingerprint(operation.scope, policy, duration);
     return "MATCH: read fingerprint only";
   });
-  guard(proof);
+  guard(
+    proof &&
+      (!shortening ||
+        post ||
+        planned ||
+        operation.mode === "restore-approved-shortening"),
+  );
   await denyUnauthenticated(expected.hostname, request);
-  return { operation, proof };
+  return {
+    full: planned?.full ?? proof.full,
+    stable: planned?.after ?? proof.stable,
+    postFull: proof.full,
+  };
+}
+
+export async function checkRecoverySource(env, op, request = fetch) {
+  guard(
+    op.mode === "restore-approved-shortening" &&
+      env.GH_TOKEN &&
+      op.source.run !== op.scope.run &&
+      /^[1-9]\d{0,19}$/.test(op.source.run),
+  );
+  async function get(path) {
+    const r = await request(
+      `https://api.github.com/repos/${repo}/actions/${path}`,
+      {
+        method: "GET",
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+        headers: { Authorization: `Bearer ${env.GH_TOKEN}` },
+      },
+    );
+    guard(r.status === 200);
+    return r.json();
+  }
+  const run = await get(`runs/${op.source.run}`);
+  guard(
+    String(run.id) === op.source.run &&
+      run.status === "completed" &&
+      ["success", "failure"].includes(run.conclusion) &&
+      run.event === "workflow_dispatch" &&
+      run.run_attempt === 1 &&
+      run.path === ".github/workflows/access-plan.yml" &&
+      run.head_branch === "main" &&
+      run.head_sha === op.scope.sha &&
+      run.actor?.id === owner &&
+      run.triggering_actor?.id === owner &&
+      run.repository?.id === repoId &&
+      run.head_repository?.id === repoId,
+  );
+  const a = await get(`runs/${op.source.run}/artifacts`);
+  guard(
+    a.total_count === 1 &&
+      a.artifacts?.length === 1 &&
+      a.artifacts[0].name === "access-rollback-sealed" &&
+      a.artifacts[0].expired === false &&
+      Number.isSafeInteger(a.artifacts[0].size_in_bytes) &&
+      a.artifacts[0].size_in_bytes > 0 &&
+      a.artifacts[0].size_in_bytes < 12288,
+  );
 }
 
 async function preserveCli(command, env, event, base) {
+  const duration = intent(base);
   const confirmMain = async () => {
-    guard((await select(env, event, base)) === "preserve");
+    guard((await select(env, event, base)) === duration);
   };
   const operation = preserveIntent(env, event);
   guard(operation);
+  const { mode } = operation;
+  const restore = mode === "restore-approved-shortening";
+  const apply =
+    mode === "preserve-production" || mode === "shorten-production" || restore;
+  guard(
+    mode.endsWith("shortening") || mode === "shorten-production" || restore
+      ? duration !== "preserve"
+      : duration === "preserve",
+  );
   const path = join(env.RUNNER_TEMP, "access-rollback.sealed");
   if (command === "--preserve-preflight" || command === "--preserve-post") {
     if (command === "--preserve-preflight") await confirmMain();
-    const { proof } = await checkedSnapshot(env, event, base);
+    const proof = await checkedSnapshot(
+      env,
+      event,
+      base,
+      command === "--preserve-post",
+    );
     if (command === "--preserve-post") {
-      guard(
-        operation.mode === "preserve-production" &&
-          proof.stable === env.STABLE_EXPECTED,
-      );
+      guard(apply && proof.stable === env.STABLE_EXPECTED);
       console.log("MATCH: READ BACK AND UNAUTHENTICATED DENIAL");
+      if (mode === "shorten-production")
+        console.log(`RECOVERY REFERENCE: ${proof.postFull}`);
     } else {
-      if (operation.mode === "preserve-production")
-        guard(proof.full === operation.approved);
+      if (apply) guard(proof.full === operation.approved);
       appendFileSync(
         env.GITHUB_OUTPUT,
         `full=${proof.full}\nstable=${proof.stable}\n`,
       );
       console.log(
-        operation.mode === "inspect-production"
-          ? `READ ONLY: ${proof.full}`
-          : "MATCH: AUTHORIZED READ PLAN",
+        !apply ? `READ ONLY: ${proof.full}` : "MATCH: AUTHORIZED READ PLAN",
       );
     }
     return;
   }
-  guard(
-    operation.mode === "preserve-production" &&
-      operation.approved === env.FULL_EXPECTED,
-  );
+  guard(apply && operation.approved === env.FULL_EXPECTED);
+  if (command === "--check-recovery-source") {
+    guard(restore);
+    await confirmMain();
+    await checkRecoverySource(env, operation);
+    appendFileSync(env.GITHUB_OUTPUT, `source=${operation.source.run}\n`);
+    return;
+  }
+  if (command === "--one-restore") {
+    guard(restore);
+    await checkRecoverySource(env, operation);
+    const token = env.CLOUDFLARE_ACCESS_WRITE_TOKEN;
+    const file = join(
+      env.RUNNER_TEMP,
+      "access-restore-source",
+      "access-rollback.sealed",
+    );
+    guard(lstatSync(file).isFile() && lstatSync(file).size === 8220);
+    let restored;
+    const result = await recoverShortening(
+      { ...operation.scope, run: operation.source.run },
+      token,
+      operation.approved,
+      readFileSync(file),
+      confirmMain,
+      fetch,
+      Date.now(),
+      (stable) => {
+        restored = stable;
+      },
+    );
+    if (restored) appendFileSync(env.GITHUB_OUTPUT, `stable=${restored}\n`);
+    console.log(result);
+    if (!result.startsWith("MATCH:")) process.exitCode = 1;
+    return;
+  }
+  guard(!restore);
   if (command === "--stage-backup") {
     await confirmMain();
-    const sealed = await stageBackup(
-      operation.scope,
-      env.CLOUDFLARE_ACCESS_WRITE_TOKEN,
-      env.FULL_EXPECTED,
-    );
+    const token = env.CLOUDFLARE_ACCESS_WRITE_TOKEN;
+    const sealed =
+      mode === "shorten-production"
+        ? await stageShortening(
+            operation.scope,
+            token,
+            env.FULL_EXPECTED,
+            duration,
+          )
+        : await stageBackup(
+            operation.scope,
+            env.CLOUDFLARE_ACCESS_WRITE_TOKEN,
+            env.FULL_EXPECTED,
+          );
     writeFileSync(path, sealed, { flag: "wx", mode: 0o600 });
     console.log("READY: ENCRYPTED RESTORE BODY");
   } else {
     guard(command === "--one-put");
-    const result = await preserve(
-      operation.scope,
-      env.CLOUDFLARE_ACCESS_WRITE_TOKEN,
-      env.FULL_EXPECTED,
-      readFileSync(path),
-      confirmMain,
-    );
+    const token = env.CLOUDFLARE_ACCESS_WRITE_TOKEN;
+    const sealed = readFileSync(path);
+    const result =
+      mode === "shorten-production"
+        ? await shorten(
+            operation.scope,
+            token,
+            env.FULL_EXPECTED,
+            sealed,
+            confirmMain,
+            duration,
+          )
+        : await preserve(
+            operation.scope,
+            token,
+            env.FULL_EXPECTED,
+            sealed,
+            confirmMain,
+          );
     console.log(result);
     if (!result.startsWith("MATCH:")) process.exitCode = 1;
   }
@@ -373,6 +514,8 @@ if (import.meta.main) {
         "--preserve-post",
         "--stage-backup",
         "--one-put",
+        "--check-recovery-source",
+        "--one-restore",
       ].includes(process.argv[2])
     ) {
       await preserveCli(
