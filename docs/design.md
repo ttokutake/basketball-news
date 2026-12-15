@@ -22,12 +22,12 @@
 
 ## 配信元
 
-| リーグ  | 利用する配信元                                                          |
-| ------- | ----------------------------------------------------------------------- |
-| NBA     | バスケットボールキング、バスケット・カウント、NBA SWEETDAYS、CBS Sports |
-| Bリーグ | バスケットボールキング、バスケット・カウント                            |
+| リーグ  | 利用する配信元                                           |
+| ------- | -------------------------------------------------------- |
+| NBA     | バスケットボールキング、バスケット・カウント、CBS Sports |
+| Bリーグ | バスケットボールキング、バスケット・カウント             |
 
-開発サーバーはループバックで起動し、実RSSのAPIもループバックからのリクエストに限定します。ローカルの記事画面はフィードの本文または抜粋を使います。記事ページへのアクセスが必要な場合は利用者が原文リンクを開きます。
+開発サーバーはループバックで起動し、実RSSのAPIもループバックからのリクエストに限定します。`pnpm dev:demo` では、公開RSSを取得せずに開発サーバーで固定データを使います。ローカルの記事画面はフィードの本文または抜粋を使います。記事ページへのアクセスが必要な場合は利用者が原文リンクを開きます。
 
 Cloudflare上でも同じRSSから見出し・本文または抜粋・画像を取得します。プレビューURLは無効です。画面とAPIは本人のみを許可するCloudflare Accessで保護し、一覧と本文のHTTPレスポンスには private, no-store を指定します。
 
@@ -43,9 +43,11 @@ Cloudflare AccessのWorker単位の「All traffic」で画面とAPIを一括保�
 
 単体・結合テストは対象コードの近く、ブラウザE2Eは `e2e/` に置きます。単体・結合テストをまとめて実行するには `pnpm test`、カバレッジを確認するには `pnpm test:coverage` を使います。キャッシュ、RSS正規化、デモAPIの文・分岐・関数・行が80%を下回るとCIが失敗します。
 
-ローカルのE2Eは `pnpm build` と `pnpm exec playwright install chromium` のあとに実行します。E2Eのプレビューは固定データを使うため、外部フィードの更新や稼働状況に左右されません。
+ローカルのE2Eは `pnpm build` と `pnpm exec playwright install chromium` のあとに実行します。E2Eのプレビューは `127.0.0.1:4189` で固定データを使うため、外部フィードの更新や稼働状況に左右されません。ポートが使用中なら `BASKETBALL_TEST_PORT` を設定します。
 
-GitHub Actionsの `verify` は整形・lint、型チェック、単体・結合テストとカバレッジ、ビルド、Chromium E2Eをまとめます。PRではDependency Reviewも実行します。CodeQLはTypeScript・JavaScriptとGitHub Actionsを解析します。依存の更新はRenovateの設定を使います。
+Cloudflareの実設定を読み取らずに管理用コードを確認するには、`node --test scripts/check-workers-builds.test.mjs` と `node --test infra/access/audit.test.mjs` を実行します。どちらもモック応答を使うため、トークンは不要です。
+
+GitHub Actionsの `verify` は整形・lint、型チェック、単体・結合テストとカバレッジ、ビルド、Chromium E2Eをまとめます。PRではDependency Reviewも実行し、新たに追加・更新した依存の既知の脆弱性がHigh以上なら失敗します。CodeQLはTypeScript・JavaScriptとGitHub Actionsを解析します。依存はRenovateで更新し、通常の新規公開版にはpnpmでも3日の待機ルールを適用します。
 
 `main` へのPRには、必須チェック `verify` に加えて [CodeQL merge protection](https://github.com/ttokutake/basketball-news/rules/29561048) が適用されます。CodeQLの解析ジョブが成功しても、PRの変更で下記のしきい値に該当するアラートが検出されるとマージできません。解析中や結果が届いていない場合もマージは保留されます。
 

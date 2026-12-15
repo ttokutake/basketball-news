@@ -11,7 +11,11 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-開発サーバーは公開RSSを読み込みます。CloudflareアカウントやAPIトークンは不要です。架空の記事で試すときは環境変数 `BASKETBALL_DEMO=1` を指定します。
+開発サーバーが表示するローカルURLを開きます。通常の `pnpm dev` は公開RSSを読み込みます。CloudflareアカウントやAPIトークンは不要です。
+
+外部RSSを使わずに画面を確かめるなら `pnpm dev:demo` を実行します。Windows PowerShellと他のシェルで同じコマンドを使えます。架空の記事だけを表示し、本番や既存のAccess設定は変更しません。
+
+変更前に `pnpm check`（整形・lintと型チェック）、`pnpm test`（単体・結合テスト）を実行できます。他の検査、Chromiumでの確認、CIの内訳は[設計](docs/design.md#検証と運用)を参照してください。
 
 利用者から見た動作は [仕様](docs/spec.md)、配信元・キャッシュ・テストとデプロイの詳細は [設計](docs/design.md) を参照してください。
 
