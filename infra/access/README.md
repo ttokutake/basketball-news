@@ -6,7 +6,7 @@
 
 1. 管理者が Zero Trust で対象アカウント、アプリ、実際の hostname と path、Worker との対応、全経路と例外を照合する。親・子パス、ワイルドカード、別ホストや別ゾーン、プレビュー URL、共有ルール、別の認証経路、サービス用例外、組織の設定も調べる。対象外への迂回がないこと、専用の Allow 1件、本人メール完全一致のみ、残りは拒否、追加条件なしを確認する。アカウント全体を閲覧できない場合は中止。
 2. 下記の Google IdP の種類、有効性、Test 成功、対象アプリで唯一許可された ID を毎回確認する。アプリとポリシーの ID・名称、優先順位、セッション、有効範囲を独立してレビューし、承認済みの期待値として保持する。現状を無条件にコピーしない。
-3. GitHub の Settings → Environments で **cloudflare-access-read** を用意。Selected branches and tags で branch の main だけを許可し、タグ・PR は許可しない。main 自体を保護し、承認者を設定して自己承認を禁止。保護できない場合は登録・実行しない。`ACCESS_ACCOUNT_ID` と `ACCESS_SCOPE_JSON` を Environment Variables に登録し、トークン、本人メール、`ACCESS_EXPECTED_JSON` は Environment Secrets に限定する。#17 の cloudflare-builds-read / CLOUDFLARE_BUILDS_READ_TOKEN と分離する。
+3. GitHub の Settings → Environments で **cloudflare-access-read** を用意。Selected branches and tags で branch の main だけを許可し、タグ・PR は許可しない。main 自体を保護し、下記の単独運用向け承認設定を適用する。保護できない場合は登録・実行しない。`ACCESS_ACCOUNT_ID` と `ACCESS_SCOPE_JSON` を Environment Variables に登録し、トークン、本人メール、`ACCESS_EXPECTED_JSON` は Environment Secrets に限定する。#17 の cloudflare-builds-read / CLOUDFLARE_BUILDS_READ_TOKEN と分離する。
 
 | Environment の種類 | 名前                         | 登録内容                                                                                                                                                                                                                                                     |
 | ------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -22,7 +22,12 @@ Variables に登録できるのは非機密情報のみ。照合スクリプト�
 
 hostname はスキーム・ポートなしの小文字、path はルートなら /、他は /news のような単純なパス。Worker 全体なら worker_id を指定し path は /。公開 URI だけの構成では worker_id を null とする。Worker のみでホストの裏付けが返らない場合、複数の宛先、ワイルドカード等は停止する。メール、実値 JSON、トークンをファイル、コマンド引数、PR、ログに書かない。
 
-自己承認禁止の場合、起動者以外に承認できるレビュアーが必要。1人運用なら独立した承認者を確保するまで実行を保留する。別案として、管理者がリスクを別途承認した場合に限り、本人を必須レビュアーとして自己承認を許可し、保護 main 限定・手動起動・期限付き読み取り専用・承認前の SHA 確認を維持する。独立レビューにはならない。既存の保護を無断で変更しない。
+## 単独運用の承認設定
+
+所有者 `ttokutake`（`github.actor_id` は文字列 `'8026028'`）本人の手動起動だけを許可する。本人が毎回、起動と承認を別々に行う。誤操作防止のための自己承認であり、独立したレビューにはならない。
+
+- Settings → Environments → **cloudflare-access-read** で **Required reviewers** を有効にし、`ttokutake` だけを指定する。**Prevent self-review** はオフにして保存する。オンの場合は起動者以外の承認者が必要になる。
+- **Allow administrators to bypass configured protection rules** をオフにする。管理者バイパスは使わない。ワークフローだけでは承認待ちを強制できないため、実行前にブラウザで main の保護、対象ブランチ、承認設定と Cloudflare 側の実設定を毎回確認する。条件がそろわない場合は起動しない。
 
 ## 実行と判定
 
@@ -30,7 +35,7 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 - 通常は mode の既定値 compare で共通3項目と ACCESS_EXPECTED_JSON（独立して承認した11項目）を使用する。初回成功は11項目の一致を意味しない。未設定時に別モードへ自動移行しない。手動入力欄に実値を入れない。
 
 - PR では Node 26 で `node --test infra/access/audit.test.mjs`。標準 fetch の代わりにローカルの固定応答を使用し、資格情報は不要。
-- 実測はレビュー済みのコードが保護 main に入った後のみ。Actions → Access read-only comparison → Run workflow で main を選び、上記確認後に reviewed をオンにする。承認者は対象 SHA とワークフロー、照合コードを確認してから許可する。未確認なら実行しない。条件を満たさずスキップされたジョブは照合結果に数えない。再実行は拒否する。
+- 実測はレビュー済みのコードが保護 main に入った後のみ。Actions → Access read-only comparison → Run workflow で main を選び、上記確認後に reviewed をオンにする。起動後は本人が Actions の実行画面で **Review deployments** を開き、対象 SHA が現在の main と一致すること、ワークフローと照合コードを確認する。**cloudflare-access-read** を選択し、**Approve and deploy** で明示承認する。未確認なら実行しない。条件を満たさずスキップされたジョブは照合結果に数えない。再実行は拒否する。
 - 対象 SHA を checkout し、依存追加なしで `node infra/access/audit.mjs` を実行。専用の環境値はこのステップだけに渡す。PR の checkout、成果物、入力 JSON は使わない。
 - 公式 API の https://api.cloudflare.com/client/v4/accounts/{account_id}/access/ 配下で [apps 一覧](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/list/)、[apps/{application_id}](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/get/)、[policies/{policy_id}](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/) を GET する。リダイレクト禁止、各15秒。IdP 設定や OAuth 資格情報は取得しない。
 - 一覧と詳細の両方で対象、名称、宛先、許可 IdP 1件、リダイレクト、セッション、ポリシー紐付けと順位を比較。ポリシーは reusable、app_count が1、allow、include が厳密に単一 email、require と exclude は明示的な空配列。追加の承認・分離・理由要求や OPTIONS バイパスが有効なら停止。
