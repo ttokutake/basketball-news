@@ -61,7 +61,12 @@ function workerTag(rows) {
   return tag;
 }
 
-export async function inspect(env, request = fetch, config = declaration) {
+export async function inspect(
+  env,
+  request = fetch,
+  config = declaration,
+  onVerified,
+) {
   const {
     CLOUDFLARE_ACCOUNT_ID: account,
     CLOUDFLARE_WORKER_TAG: supplied = "",
@@ -138,6 +143,12 @@ export async function inspect(env, request = fetch, config = declaration) {
       return stop("builds target");
     if (!Object.entries(fields).every(([key, type]) => valid(row[key], type)))
       return stop("builds incomplete");
+    if (onVerified) {
+      const expected = Object.fromEntries(
+        Object.keys(fields).map((key) => [key, row[key]]),
+      );
+      onVerified({ tag, expected });
+    }
     return {
       code: 0,
       message: "GET verified: one target, 8 field types; values not compared",
