@@ -39,7 +39,11 @@ const serveApi =
 const demoApi: Plugin = {
   name: "basketball-news-demo",
   configureServer(server) {
-    server.middlewares.use(serveApi(process.env.BASKETBALL_DEMO !== "1"));
+    server.middlewares.use(
+      serveApi(
+        server.config.mode !== "demo" && process.env.BASKETBALL_DEMO !== "1",
+      ),
+    );
   },
   configurePreviewServer(server) {
     server.middlewares.use(serveApi(process.env.BASKETBALL_LIVE_RSS === "1"));

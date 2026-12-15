@@ -6,6 +6,7 @@
   "packageManager": "pnpm@12.26.0",
   "scripts": {
     "dev": "vite",
+    "dev:demo": "vite --mode demo",
     "preview": "vite preview",
     "build": "vite build",
     "lint": "biome ci .",
