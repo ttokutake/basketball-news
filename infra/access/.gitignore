@@ -5,5 +5,3 @@
 !README.md
 !expected.example.json
 !worker.mjs
-!/receive-candidate.mjs
-!/seal-candidate.mjs
