@@ -8,6 +8,14 @@ const one = (values) =>
   Array.isArray(values) && values.length === 1 ? values[0] : undefined;
 const text = (value, re) => typeof value === "string" && re.test(value);
 
+function validScope(e) {
+  return (
+    text(e.app_name, /^\S.{0,254}$/) &&
+    text(e.hostname, hostname) &&
+    text(e.path, /^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/)
+  );
+}
+
 function valid(e) {
   return (
     e &&
@@ -15,9 +23,8 @@ function valid(e) {
     [e.application_id, e.policy_id, e.google_idp_id].every((v) =>
       text(v, uuid),
     ) &&
-    [e.app_name, e.policy_name].every((v) => text(v, /^\S.{0,254}$/)) &&
-    text(e.hostname, hostname) &&
-    text(e.path, /^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/) &&
+    text(e.policy_name, /^\S.{0,254}$/) &&
+    validScope(e) &&
     (e.worker_id === null ||
       (text(e.worker_id, /^[a-zA-Z0-9_-]{1,128}$/) && e.path === "/")) &&
     typeof e.auto_redirect === "boolean" &&
@@ -118,10 +125,19 @@ export async function audit(env, request = fetch) {
       ACCESS_OWNER_EMAIL: email,
       CLOUDFLARE_ACCESS_READ_TOKEN: token,
     } = env;
-    const e = JSON.parse(env.ACCESS_EXPECTED_JSON);
+    const mode = env.ACCESS_MODE ?? "compare";
+    if (mode !== "compare" && mode !== "scope") return "STOP: inputs";
+    const initial = mode === "scope";
+    const input = JSON.parse(
+      initial ? env.ACCESS_SCOPE_JSON : env.ACCESS_EXPECTED_JSON,
+    );
+    const ready = initial
+      ? equal(Object.keys(input).sort(), ["app_name", "hostname", "path"]) &&
+        validScope(input)
+      : valid(input);
     if (
       env.ACCESS_REVIEWED !== "true" ||
-      !valid(e) ||
+      !ready ||
       !text(account, /^[a-f0-9]{32}$/) ||
       !text(token, /^\S+$/) ||
       !text(email, /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/)
@@ -154,16 +170,55 @@ export async function audit(env, request = fetch) {
       info.total_count !== apps.length ||
       !apps.every((a) => text(a?.id, uuid)) ||
       new Set(apps.map((a) => a.id.toLowerCase())).size !== apps.length ||
-      !apps.some((a) => a.id === e.application_id) ||
+      (info.per_page !== undefined &&
+        (!Number.isSafeInteger(info.per_page) ||
+          info.per_page < apps.length)) ||
+      apps.length > 50
+    )
+      return "STOP: scope";
+    const listed = one(
+      apps.filter((a) =>
+        initial ? a.name === input.app_name : a.id === input.application_id,
+      ),
+    );
+    if (!listed) return "STOP: scope";
+    // Discover only within the explicitly chosen app. These fields are not a baseline.
+    const e = initial
+      ? {
+          ...input,
+          application_id: listed.id,
+          policy_id: one(listed.policies)?.id,
+          google_idp_id: one(listed.allowed_idps),
+          worker_id: one(listed.destinations)?.worker_id ?? null,
+          auto_redirect: listed.auto_redirect_to_identity,
+          precedence: one(listed.policies)?.precedence,
+          session_duration: listed.session_duration,
+        }
+      : input;
+    if (
+      !text(e.policy_id, uuid) ||
+      !target(listed, e) ||
       !apps.every((a) => a.id === e.application_id || unrelated(a, e))
     )
       return "STOP: scope";
     const { result: app } = await get(`apps/${e.application_id}`);
+    if (
+      app.id !== e.application_id ||
+      one(app.policies)?.id !== e.policy_id ||
+      !target(app, e)
+    )
+      return "STOP: scope";
     const { result: policy } = await get(`policies/${e.policy_id}`);
-    const listed = apps.find((a) => a.id === e.application_id);
-    if (!matches(app, policy, e, email) || !matches(listed, policy, e, email))
+    if (initial) e.policy_name = policy.name;
+    if (
+      !valid(e) ||
+      !matches(app, policy, e, email) ||
+      !matches(listed, policy, e, email)
+    )
       return "STOP: drift or incomplete fields";
-    return "MATCH: checked fields only";
+    return initial
+      ? "SCOPE OK: 1 app, 1 IdP reference, 1 policy, 1 email; baseline not compared"
+      : "MATCH: checked fields only";
   } catch {
     return "STOP: invalid input or API failure";
   }
@@ -171,6 +226,9 @@ export async function audit(env, request = fetch) {
 
 if (import.meta.main) {
   const result = await audit(process.env);
-  console.log(result);
-  process.exitCode = result.startsWith("MATCH:") ? 0 : 1;
+  const ok = result.startsWith("MATCH:") || result.startsWith("SCOPE OK:");
+  console.log(
+    process.env.ACCESS_MODE === "scope" && !ok ? "STOP: scope" : result,
+  );
+  process.exitCode = ok ? 0 : 1;
 }

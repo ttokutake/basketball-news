@@ -6,18 +6,24 @@
 
 1. 管理者が Zero Trust で対象アカウント、アプリ、実際の hostname と path、Worker との対応、全経路と例外を照合する。親・子パス、ワイルドカード、別ホストや別ゾーン、プレビュー URL、共有ルール、別の認証経路、サービス用例外、組織の設定も調べる。対象外への迂回がないこと、専用の Allow 1件、本人メール完全一致のみ、残りは拒否、追加条件なしを確認する。アカウント全体を閲覧できない場合は中止。
 2. 下記の Google IdP の種類、有効性、Test 成功、対象アプリで唯一許可された ID を毎回確認する。アプリとポリシーの ID・名称、優先順位、セッション、有効範囲を独立してレビューし、承認済みの期待値として保持する。現状を無条件にコピーしない。
-3. GitHub の Settings → Environments で **cloudflare-access-read** を用意。Selected branches and tags で branch の main だけを許可し、タグ・PR は許可しない。main 自体を保護し、承認者を設定して自己承認を禁止。保護できない場合は登録・実行しない。公開ログにアカウント ID を残さないため、4項目すべてを Environment Secrets に限定する。Variables、リポジトリ共通や組織共通の Secret に置かない。#17 の cloudflare-builds-read / CLOUDFLARE_BUILDS_READ_TOKEN と分離する。
+3. GitHub の Settings → Environments で **cloudflare-access-read** を用意。Selected branches and tags で branch の main だけを許可し、タグ・PR は許可しない。main 自体を保護し、承認者を設定して自己承認を禁止。保護できない場合は登録・実行しない。公開ログにアカウント ID を残さないため、各モードの4項目すべてを Environment Secrets に限定する。Variables、リポジトリ共通や組織共通の Secret に置かない。#17 の cloudflare-builds-read / CLOUDFLARE_BUILDS_READ_TOKEN と分離する。
 
 | Environment の種類 | 名前                         | 登録内容                                                                                                                                                                                                                                                     |
 | ------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Secret             | ACCESS_ACCOUNT_ID            | 対象の32桁の小文字16進 ID                                                                                                                                                                                                                                    |
-| Secret             | ACCESS_EXPECTED_JSON         | 見本と同じキーだけを持つ非公開 JSON。アプリ・再利用ポリシー・Google IdP は UUID。auto_redirect は真偽値、precedence は非負整数、session_duration は API 表記の文字列                                                                                         |
+| Secret             | ACCESS_SCOPE_JSON            | scope 専用。本人が独立に確認した hostname、path、app_name の3キーだけを持つ JSON。ルートなら path は /                                                                                                                                                       |
+| Secret             | ACCESS_EXPECTED_JSON         | compare 専用。見本と同じキーだけを持つ非公開 JSON。アプリ・再利用ポリシー・Google IdP は UUID。auto_redirect は真偽値、precedence は非負整数、session_duration は API 表記の文字列                                                                           |
 | Secret             | ACCESS_OWNER_EMAIL           | 許可する本人のアドレス1件。完全一致                                                                                                                                                                                                                          |
 | Secret             | CLOUDFLARE_ACCESS_READ_TOKEN | [権限表](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)に従い専用に発行。Account → Access: Apps and Policies → Read、Include → 対象アカウント1件のみ。有効期限を設定。Write、IdP 設定、Workers、広範な Zero Trust 権限は付けない |
 
 hostname はスキーム・ポートなしの小文字、path はルートなら /、他は /news のような単純なパス。Worker 全体なら worker_id を指定し path は /。公開 URI だけの構成では worker_id を null とする。Worker のみでホストの裏付けが返らない場合、複数の宛先、ワイルドカード等は停止する。メール、実値 JSON、トークンをファイル、コマンド引数、PR、ログに書かない。
 
+自己承認禁止の場合、起動者以外に承認できるレビュアーが必要。1人運用なら独立した承認者を確保するまで実行を保留する。別案として、管理者がリスクを別途承認した場合に限り、本人を必須レビュアーとして自己承認を許可し、保護 main 限定・手動起動・期限付き読み取り専用・承認前の SHA 確認を維持する。独立レビューにはならない。既存の保護を無断で変更しない。
+
 ## 実行と判定
+
+- 初回は mode で scope を明示する。共通3項目（アカウント、本人メール、専用トークン）と ACCESS_SCOPE_JSON のみを使用する。アプリ名の完全一致が1件で、指定ホスト・パス、一意な IdP 参照、単独利用の Allow、本人メールのみを確認する。API から得た ID 等は処理内で一覧と詳細の整合性・型の検証だけに使用する。ログは固定の SCOPE OK と件数、または STOP のみ。候補の保存や受け渡しは行わない。Google IdP の種別と有効性、実際の経路は管理者の別確認が必要。
+- 通常は mode の既定値 compare で共通3項目と ACCESS_EXPECTED_JSON（独立して承認した11項目）を使用する。初回成功は11項目の一致を意味しない。未設定時に別モードへ自動移行しない。手動入力欄に実値を入れない。
 
 - PR では Node 26 で `node --test infra/access/audit.test.mjs`。標準 fetch の代わりにローカルの固定応答を使用し、資格情報は不要。
 - 実測はレビュー済みのコードが保護 main に入った後のみ。Actions → Access read-only comparison → Run workflow で main を選び、上記確認後に reviewed をオンにする。承認者は対象 SHA とワークフロー、照合コードを確認してから許可する。未確認なら実行しない。条件を満たさずスキップされたジョブは照合結果に数えない。再実行は拒否する。

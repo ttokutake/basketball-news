@@ -2,6 +2,12 @@ name: Access read-only comparison
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: Check initial scope or compare the reviewed baseline
+        type: choice
+        required: true
+        default: compare
+        options: [compare, scope]
       reviewed:
         description: Confirmed dedicated scope, Google IdP test and policy ownership in dashboard
         type: boolean
@@ -29,11 +35,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Compare reviewed configuration
+      - name: Check reviewed Access scope or baseline
         env:
           ACCESS_REVIEWED: ${{ inputs.reviewed }}
           ACCESS_ACCOUNT_ID: ${{ secrets.ACCESS_ACCOUNT_ID }}
-          ACCESS_EXPECTED_JSON: ${{ secrets.ACCESS_EXPECTED_JSON }}
+          ACCESS_MODE: ${{ inputs.mode }}
+          ACCESS_SCOPE_JSON: ${{ inputs.mode == 'scope' && secrets.ACCESS_SCOPE_JSON || '' }}
+          ACCESS_EXPECTED_JSON: ${{ inputs.mode == 'compare' && secrets.ACCESS_EXPECTED_JSON || '' }}
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
         run: node infra/access/audit.mjs

@@ -48,7 +48,8 @@ function fixture() {
   const info = { page: 1, total_pages: 1, count: 1, total_count: 1 };
   const calls = [];
   async function run(transform = (x) => x) {
-    env.ACCESS_EXPECTED_JSON = JSON.stringify(expected);
+    if (env.ACCESS_MODE !== "scope")
+      env.ACCESS_EXPECTED_JSON = JSON.stringify(expected);
     return audit(env, async (url, opts) => {
       calls.push([
         url,
@@ -240,4 +241,128 @@ test("inconsistent binding and invalid bypass metadata stop comparison", async (
     change(f.app);
     assert.equal(await f.run(), "STOP: drift or incomplete fields");
   }
+});
+
+function scope() {
+  const f = fixture();
+  const { hostname, path, app_name } = f.expected;
+  f.env.ACCESS_MODE = "scope";
+  f.env.ACCESS_SCOPE_JSON = JSON.stringify({ hostname, path, app_name });
+  return f;
+}
+test("scope performs three scoped GETs without the baseline or values in output", async () => {
+  const f = scope();
+  assert.equal(
+    await f.run(),
+    "SCOPE OK: 1 app, 1 IdP reference, 1 policy, 1 email; baseline not compared",
+  );
+  assert.equal(f.env.ACCESS_EXPECTED_JSON, undefined);
+  assert.equal(f.calls.length, 3);
+  for (const [url, method, redirect, auth] of f.calls) {
+    assert.ok(
+      url.startsWith(
+        "https://api.cloudflare.com/client/v4/accounts/" +
+          f.env.ACCESS_ACCOUNT_ID +
+          "/access/",
+      ),
+    );
+    assert.deepEqual([method, redirect, auth], ["GET", "error", true]);
+  }
+});
+for (const [label, change] of Object.entries({
+  "wrong name": (f) => {
+    f.app.name = "other";
+  },
+  "wrong host": (f) => {
+    f.app.domain = "other.example.org";
+  },
+  "wrong path": (f) => {
+    f.app.domain += "/admin";
+  },
+  "duplicate name": (f) => {
+    f.apps.push({
+      ...f.app,
+      id: id(6),
+      domain: "other.example.org",
+      policies: [],
+      destinations: [{ type: "public", uri: "other.example.org" }],
+    });
+    f.info.total_count = f.info.count = 2;
+  },
+  "shared policy": (f) => {
+    f.policy.app_count = 2;
+  },
+  "different email": (f) => {
+    f.env.ACCESS_OWNER_EMAIL = "other@example.org";
+  },
+  "extra condition": (f) => {
+    f.policy.require.push({ everyone: {} });
+  },
+  "additional selector": (f) => {
+    f.policy.include[0].everyone = {};
+  },
+  "no filter": (f) => {
+    delete f.policy.exclude;
+  },
+  bypass: (f) => {
+    f.app.options_preflight_bypass = true;
+  },
+  deny: (f) => {
+    f.policy.decision = "deny";
+  },
+  "unbounded IdPs": (f) => {
+    f.app.allowed_idps = [];
+  },
+  "invalid policy ID": (f) => {
+    f.app.policies[0].id = "../bad";
+  },
+  "missing session": (f) => {
+    delete f.app.session_duration;
+  },
+  "invalid page size": (f) => {
+    f.info.per_page = 0;
+  },
+  "missing page": (f) => {
+    f.info.total_pages = 2;
+  },
+  "other route": (f) => {
+    f.apps.push({
+      ...f.app,
+      id: id(6),
+      name: "overlay",
+      policies: [],
+      destinations: [{ type: "public", uri: "demo.example.org/sub" }],
+    });
+    f.info.count = f.info.total_count = 2;
+  },
+})) {
+  test(`scope rejects ${label}`, async () => {
+    const f = scope();
+    change(f);
+    assert.match(await f.run(), /^STOP:/);
+  });
+}
+test("no mode fallback or GET for invalid private inputs", async () => {
+  for (const change of [
+    { ACCESS_MODE: "unknown" },
+    { ACCESS_REVIEWED: "false" },
+    { ACCESS_SCOPE_JSON: "{}" },
+    { CLOUDFLARE_ACCESS_READ_TOKEN: "" },
+  ]) {
+    const f = scope();
+    Object.assign(f.env, change);
+    assert.match(await f.run(), /^STOP:/);
+    assert.equal(f.calls.length, 0);
+  }
+  const f = scope();
+  f.env.ACCESS_MODE = "compare";
+  assert.match(await audit(f.env, () => assert.fail()), /^STOP:/);
+});
+test("scope handles denial without disclosing the body", async () => {
+  const f = scope();
+  assert.equal(
+    await f.run(() => ({ status: 403 })),
+    "STOP: invalid input or API failure",
+  );
+  assert.equal(f.calls.length, 1);
 });
