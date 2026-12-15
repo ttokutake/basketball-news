@@ -268,12 +268,23 @@ touchTest(
     await expect(menu).toHaveValue("en");
     expect((await menu.boundingBox())?.height).toBeGreaterThanOrEqual(44);
     await menu.press("Home");
-    await expect(page.getByText("翻訳を準備中…")).toBeVisible();
+    const progress = page.getByRole("progressbar", {
+      name: "翻訳データを取得中",
+    });
+    await expect(progress).toBeVisible();
+    await expect(progress).not.toHaveAttribute("aria-valuenow");
+    await expect(page.getByRole("status")).toHaveText("翻訳データを取得中");
+    expect(
+      await progress.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    await expect(menu).toBeFocused();
     await expect(menu).toBeDisabled();
     await page.evaluate(() => window.dispatchEvent(new Event("fail-download")));
     await expect(page.getByText(/翻訳を開始できませんでした/)).toBeVisible();
     await expect(page.getByRole("button", { name: item.title })).toBeVisible();
     await expect(menu).toHaveValue("en");
+    await expect(progress).toHaveCount(0);
+    await page.clock.install();
     await menu.press("Home");
     await expect(menu).toHaveValue("ja");
     await expect(
@@ -289,6 +300,8 @@ touchTest(
     await menu.press("End");
     await expect(page.getByRole("button", { name: item.title })).toBeVisible();
     await menu.selectOption("ja");
+    await page.clock.fastForward(1000);
+    await expect(progress).toHaveCount(0);
     await translatedHeadline.tap();
     await expect(
       page.getByRole("heading", { name: "ホームチームが勝利" }),
@@ -327,13 +340,17 @@ test("hides translation when unavailable", async ({ page }) => {
 test("uses an installed translator automatically and keeps the publisher link separate", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.addInitScript(() =>
     Object.defineProperty(globalThis, "Translator", {
       value: {
         availability: async () => "available",
-        create: async () => ({
-          translate: async (text: string) => `訳文 ${text}`,
-        }),
+        create: async () => {
+          await new Promise((resolve) =>
+            window.addEventListener("ready", resolve, { once: true }),
+          );
+          return { translate: async (text: string) => `訳文 ${text}` };
+        },
       },
     }),
   );
@@ -353,6 +370,9 @@ test("uses an installed translator automatically and keeps the publisher link se
   await expect(
     page.getByRole("combobox", { name: "英語記事の表示言語" }),
   ).toHaveValue("ja");
+  await page.clock.fastForward(1500);
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("ready")));
   await page.getByRole("button", { name: "訳文 Home win" }).click();
   const link = page.getByRole("link", { name: "配信元で記事を読む" });
   await expect(link).toHaveAttribute("href", item.url);
@@ -361,4 +381,82 @@ test("uses an installed translator automatically and keeps the publisher link se
     page.getByRole("heading", { name: item.title, exact: true }),
   ).toBeVisible();
   await expect(link).toHaveAttribute("href", item.url);
+});
+
+test("model download keeps the article readable, focused and scrollable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => {
+    Object.defineProperty(globalThis, "Translator", {
+      value: {
+        availability: async () => "downloadable",
+        create: async ({
+          monitor,
+        }: {
+          monitor: (target: EventTarget) => void;
+        }) => {
+          document.body.dataset.starts = String(
+            Number(document.body.dataset.starts ?? 0) + 1,
+          );
+          monitor(window);
+          await new Promise((resolve) =>
+            window.addEventListener("downloaded", resolve, { once: true }),
+          );
+          return { translate: async (text: string) => text };
+        },
+      },
+    });
+  });
+  const item = {
+    id: "demo-nba",
+    title: "Home win",
+    language: "en",
+    league: "NBA",
+    publisher: "Example",
+    publishedAt: "2026-12-09T02:00:00Z",
+    url: "https://example.com/nba",
+  };
+  await page.route("**/api/news", (route) =>
+    route.fulfill({ json: { items: [item], unavailable: [] } }),
+  );
+  await page.route("**/api/articles/demo-nba", (route) =>
+    route.fulfill({
+      json: {
+        paragraphs: Array.from({ length: 30 }, (_, i) => `Paragraph ${i}`),
+      },
+    }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: item.title }).click();
+  const control = page.getByRole("button", { name: "日本語に切り替え" });
+  const text = page.getByText("Paragraph 0", { exact: true });
+  await expect(text).toBeVisible();
+  const before = await text.boundingBox();
+  await control.press("Enter");
+  await control.press("Enter");
+  const loader = page.getByRole("progressbar");
+  await expect(loader).toBeVisible();
+  await expect(loader.locator("svg")).toHaveCSS("animation-name", "none");
+  await expect(control).toBeFocused();
+  await expect(page.locator("body")).toHaveAttribute("data-starts", "1");
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      Object.assign(new Event("downloadprogress"), { loaded: 0.42 }),
+    ),
+  );
+  await expect(loader).toHaveAttribute("aria-valuenow", "42");
+  await expect(loader).toContainText("42%");
+  expect(await text.boundingBox()).toEqual(before);
+  await page.mouse.wheel(0, 290);
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  const scroll = await page.evaluate(() => scrollY);
+  await page.evaluate(() => window.dispatchEvent(new Event("downloaded")));
+  await expect(loader).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "英語に切り替え" }),
+  ).toBeFocused();
+  expect(await page.evaluate(() => scrollY)).toBe(scroll);
+  await expect(page.getByRole("status")).toHaveText("翻訳データを取得しました");
 });

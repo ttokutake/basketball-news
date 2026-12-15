@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -12,7 +13,9 @@ type Session = {
 };
 type TranslatorApi = {
   availability(options: typeof languages): Promise<string>;
-  create(options: typeof languages): Promise<Session>;
+  create(
+    options: typeof languages & { monitor?: (target: EventTarget) => void },
+  ): Promise<Session>;
 };
 
 const languages = { sourceLanguage: "en", targetLanguage: "ja" } as const;
@@ -21,6 +24,7 @@ type Status = "hidden" | "download" | "loading" | "failed" | "ready";
 const TranslationContext = createContext<{
   translate?: Translate;
   status: Status;
+  download?: { percent?: number };
   initialize: () => void;
 }>({ status: "hidden", initialize: () => {} });
 
@@ -50,15 +54,50 @@ export function TranslationProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status>("hidden");
   const [translate, setTranslate] = useState<Translate>();
 
-  const initialize = useCallback(async () => {
-    if (!api) return;
+  const pending = useRef(false);
+  const [download, setDownload] = useState<{ percent?: number }>();
+  const [message, setMessage] = useState("");
+
+  const initialize = useCallback(async (automatic = false) => {
+    if (!api || pending.current) return;
+    pending.current = true;
     setStatus("loading");
+    setMessage("");
+    let percent: number | undefined;
+    let visible = false;
+    const timer = automatic
+      ? undefined
+      : window.setTimeout(() => {
+          visible = true;
+          setDownload({ percent });
+          setMessage("翻訳データを取得中");
+        }, 600);
+    function monitor(target: EventTarget) {
+      target.addEventListener("downloadprogress", (event) => {
+        const { loaded } = event as ProgressEvent;
+        if (!Number.isFinite(loaded) || loaded < 0 || loaded > 1) return;
+        const next = Math.floor(loaded * 100);
+        if (next === percent) return;
+        percent = next;
+        if (visible) setDownload({ percent });
+      });
+    }
     try {
-      const session = await api.create(languages);
+      // Only delay the indicator. create() needs the original user activation.
+      const session = await api.create(
+        automatic ? languages : { ...languages, monitor },
+      );
       setTranslate(() => cacheTranslations(session));
       setStatus("ready");
+      if (visible) setMessage("翻訳データを取得しました");
     } catch {
       setStatus("failed");
+      setMessage("");
+    } finally {
+      window.clearTimeout(timer);
+      visible = false;
+      pending.current = false;
+      setDownload(undefined);
     }
   }, []);
 
@@ -69,7 +108,7 @@ export function TranslationProvider({ children }: { children: ReactNode }) {
       .availability(languages)
       .then((availability) => {
         if (!active) return;
-        if (availability === "available") void initialize();
+        if (availability === "available") void initialize(true);
         if (availability === "downloadable" || availability === "downloading")
           setStatus("download");
       })
@@ -80,7 +119,12 @@ export function TranslationProvider({ children }: { children: ReactNode }) {
   }, [initialize]);
 
   return (
-    <TranslationContext.Provider value={{ translate, status, initialize }}>
+    <TranslationContext.Provider
+      value={{ translate, status, initialize, download }}
+    >
+      <span className="translation-announcement" role="status">
+        {message}
+      </span>
       {children}
     </TranslationContext.Provider>
   );
@@ -99,22 +143,21 @@ export function LanguageControl({
   original: boolean;
   onChange: (original: boolean) => void;
 }) {
-  const { status, initialize } = useContext(TranslationContext);
+  const { status, initialize, download } = useContext(TranslationContext);
   if (status === "hidden") return null;
   const japanese = status === "ready" && !original;
   const loading = status === "loading";
   const failed = status === "failed";
   function choose(english: boolean) {
+    if (loading) return;
     onChange(english);
     if (!english && status !== "ready") initialize();
   }
-  const action = loading
-    ? "翻訳を準備中…"
-    : failed
-      ? "日本語への翻訳を再試行"
-      : japanese
-        ? "英語に切り替え"
-        : "日本語に切り替え";
+  const action = failed
+    ? "日本語への翻訳を再試行"
+    : japanese
+      ? "英語に切り替え"
+      : "日本語に切り替え";
   const icon = (
     <svg
       aria-hidden="true"
@@ -132,36 +175,87 @@ export function LanguageControl({
   );
   return (
     <div className="language">
-      {article ? (
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => choose(japanese)}
-        >
-          {icon}
-          {action}
-        </button>
-      ) : (
-        <label>
-          {icon}
-          <select
-            aria-label="英語記事の表示言語"
-            disabled={loading}
-            value={japanese ? "ja" : "en"}
-            onChange={(event) => choose(event.target.value === "en")}
+      <div className="language-control">
+        {article ? (
+          <button
+            type="button"
+            aria-disabled={loading}
+            onClick={() => choose(japanese)}
           >
-            <option value="ja">
-              {failed
-                ? "日本語（再試行）"
-                : status === "download"
-                  ? "日本語（翻訳を有効にする）"
-                  : "日本語"}
-            </option>
-            <option value="en">英語</option>
-          </select>
-        </label>
-      )}
-      {loading && !article && <span role="status">翻訳を準備中…</span>}
+            {icon}
+            {action}
+          </button>
+        ) : (
+          <label>
+            {icon}
+            <select
+              aria-label="英語記事の表示言語"
+              aria-disabled={loading}
+              value={japanese || loading ? "ja" : "en"}
+              onKeyDown={(event) => {
+                if (
+                  loading &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.altKey &&
+                  (event.key.length === 1 ||
+                    [
+                      "Enter",
+                      "ArrowDown",
+                      "ArrowUp",
+                      "Home",
+                      "End",
+                      "PageDown",
+                      "PageUp",
+                    ].includes(event.key))
+                )
+                  event.preventDefault();
+              }}
+              onChange={(event) => choose(event.target.value === "en")}
+            >
+              <option value="ja">
+                {failed
+                  ? "日本語（再試行）"
+                  : status === "download"
+                    ? "日本語（翻訳を有効にする）"
+                    : "日本語"}
+              </option>
+              <option value="en">英語</option>
+            </select>
+          </label>
+        )}
+        {download && (
+          <span
+            className="translation-progress"
+            role="progressbar"
+            aria-label="翻訳データを取得中"
+            aria-valuenow={download.percent}
+          >
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+            >
+              <circle cx="10" cy="10" r="8" opacity=".18" />
+              <circle
+                cx="10"
+                cy="10"
+                r="8"
+                pathLength="100"
+                strokeDasharray={`${download.percent ?? 28} 100`}
+                transform="rotate(-90 10 10)"
+              />
+            </svg>
+            {download.percent === undefined
+              ? "データ取得中"
+              : `取得中 ${download.percent}%`}
+          </span>
+        )}
+      </div>
       {failed && (
         <span role="status">
           翻訳を開始できませんでした。英語で表示しています。
