@@ -139,9 +139,13 @@ function mismatch(app, policy, e, email, env) {
   if (policy.decision !== "allow") return "POLICY_DECISION";
   if (policy.reusable !== true || policy.app_count !== 1) return "POLICY_REUSE";
   if (!equal(policy.include, [{ email: { email } }])) return "POLICY_INCLUDE";
-  const requireShape = filterShape(policy, "require");
+  const requireShape = equal(policy.require, [
+    { login_method: { id: e.google_idp_id } },
+  ])
+    ? "MATCH"
+    : filterShape(policy, "require");
   const excludeShape = filterShape(policy, "exclude");
-  if (requireShape !== "EMPTY" || excludeShape !== "EMPTY")
+  if (requireShape !== "MATCH" || excludeShape !== "EMPTY")
     return `POLICY_FILTERS_REQUIRE_${requireShape}_EXCLUDE_${excludeShape}`;
   if (
     ![
