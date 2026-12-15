@@ -238,3 +238,136 @@ for (const mode of [
     assert.deepEqual([result.code, methods.join(" ")], expected[mode]);
   });
 }
+
+import { inspect } from "./inspect-workers-builds.mjs";
+
+const initial = { ...config, expected: null };
+const readEnv = { ...env, CLOUDFLARE_BUILDS_READ_TOKEN: "read-only" };
+function initialResponse() {
+  const p = fixture();
+  p.errors = [];
+  p.result_info = { count: 1, page: 1, total_count: 1, total_pages: 1 };
+  p.result[0].trigger_uuid = "00000000-0000-4000-8000-000000000001";
+  return p;
+}
+test("initial read uses only one scoped GET and never reports a baseline match", async () => {
+  const calls = [];
+  const result = await inspect(
+    readEnv,
+    (url, options) => {
+      calls.push([
+        url,
+        options.method,
+        options.redirect,
+        options.headers.Authorization,
+        options.body,
+      ]);
+      return Response.json(initialResponse());
+    },
+    initial,
+  );
+  assert.deepEqual(calls, [
+    [
+      `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/builds/workers/${tag}/triggers`,
+      "GET",
+      "error",
+      "Bearer read-only",
+      undefined,
+    ],
+  ]);
+  assert.deepEqual(result, {
+    code: 0,
+    message: "GET verified: one target, 8 field types; values not compared",
+  });
+});
+test("no initial GET for wrong declaration, missing dedicated token or invalid scope", async () => {
+  let calls = 0;
+  for (const [input, target] of [
+    [env, initial],
+    [readEnv, config],
+    [readEnv, { ...initial, repository: "other" }],
+    [{ ...readEnv, CLOUDFLARE_ACCOUNT_ID: "other" }, initial],
+    [{ ...readEnv, CLOUDFLARE_WORKER_TAG: "" }, initial],
+  ]) {
+    assert.equal((await inspect(input, () => calls++, target)).code, 2);
+  }
+  assert.equal(calls, 0);
+});
+test("initial read stops on ambiguous targets, incomplete data and API errors without echoing values", async () => {
+  const responses = [
+    () => new Response("private", { status: 403 }),
+    () => new Response("private"),
+    () => {
+      throw new Error("private");
+    },
+    ...[
+      (p) => {
+        p.success = false;
+      },
+      (p) => {
+        p.errors.push("private");
+      },
+      (p) => {
+        delete p.result_info;
+      },
+      (p) => {
+        p.result_info.total_pages = 2;
+      },
+      (p) => {
+        p.result = [];
+      },
+      (p) => {
+        p.result.push(p.result[0]);
+        p.result_info.count = p.result_info.total_count = 2;
+      },
+      (p) => {
+        p.result[0].repo_connection.repo_name = "other";
+      },
+      (p) => {
+        p.result[0].repo_connection.provider_account_name = "other";
+      },
+      (p) => {
+        p.result[0].repo_connection.deleted_on = "today";
+      },
+      (p) => {
+        p.result[0].external_script_id = "other";
+      },
+      (p) => {
+        p.result[0].trigger_name = "other";
+      },
+      (p) => {
+        delete p.result[0].trigger_uuid;
+      },
+      (p) => {
+        p.result[0].deleted_on = "today";
+      },
+      (p) => {
+        p.result[0].build_caching_enabled = "false";
+      },
+      ...Object.keys(config.expected).map((key) => (p) => {
+        delete p.result[0][key];
+      }),
+    ].map((change) => () => {
+      const p = initialResponse();
+      change(p);
+      return Response.json(p);
+    }),
+  ];
+  for (const reply of responses) {
+    let calls = 0;
+    const result = await inspect(
+      readEnv,
+      (_, options) => {
+        calls++;
+        assert.equal(options.method, "GET");
+        return reply();
+      },
+      initial,
+    );
+    assert.equal(calls, 1);
+    assert.deepEqual(result, {
+      code: 2,
+      message: "STOP: initial read unverified",
+    });
+  }
+});

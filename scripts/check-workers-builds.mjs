@@ -2,22 +2,7 @@ import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import declaration from "../workers-builds.json" with { type: "json" };
 
-const fields = {
-  branch_includes: "patterns",
-  branch_excludes: "patterns",
-  path_includes: "patterns",
-  path_excludes: "patterns",
-  root_directory: "string",
-  build_caching_enabled: "boolean",
-  build_command: "string",
-  deploy_command: "string",
-};
-
-function valid(value, type) {
-  return type === "patterns"
-    ? Array.isArray(value) && value.every((item) => typeof item === "string")
-    : typeof value === type;
-}
+import { fields, valid } from "./inspect-workers-builds.mjs";
 
 function complete(page, count) {
   if (page === undefined) return true;
