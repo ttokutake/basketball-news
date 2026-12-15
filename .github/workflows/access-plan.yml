@@ -6,7 +6,15 @@ on:
         type: choice
         description: Read only, one identical PUT, or one approved shortening PUT
         default: plan
-        options: [plan, inspect-production, preserve-production, inspect-shortening, shorten-production, restore-approved-shortening]
+        options:
+          [
+            plan,
+            inspect-production,
+            preserve-production,
+            inspect-shortening,
+            shorten-production,
+            restore-approved-shortening,
+          ]
       revision:
         type: string
         description: Exact reviewed main SHA for a production check
