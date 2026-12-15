@@ -2,11 +2,11 @@
 
 **本番未照合。** [空の形式見本](expected.example.json)は実測値を含まない。実値は管理者が非公開で決める。対象はアカウント配下の専用 self_hosted アプリと、それだけが使用する再利用可能なポリシー各1件。設定変更・同期・永続化は行わない。現在の構成が合わなければ照合を止め、実装の対応範囲を再検討する。照合のために保護を緩めない。
 
-## 初回準備と毎回の確認
+## 初回準備と設定変更時の確認
 
 1. 管理者が Zero Trust で対象アカウント、アプリ、実際の hostname と path、Worker との対応、全経路と例外を照合する。親・子パス、ワイルドカード、別ホストや別ゾーン、プレビュー URL、共有ルール、別の認証経路、サービス用例外、組織の設定も調べる。対象外への迂回がないこと、専用の Allow 1件、本人メール完全一致のみ、残りは拒否、追加条件なしを確認する。アカウント全体を閲覧できない場合は中止。
-2. 下記の Google IdP の種類、有効性、Test 成功、対象アプリで唯一許可された ID を毎回確認する。本人がアプリとポリシーの ID・名称、優先順位、セッション、有効範囲を意図した設定と照らし合わせ、確認した内容を期待値として記録する。現状を無条件にコピーしない。
-3. GitHub の Settings → Environments で **cloudflare-access-read** を用意。Selected branches and tags で branch の main だけを許可し、タグ・PR は許可しない。main 自体を保護し、下記の単独運用向け承認設定を適用する。保護できない場合は登録・実行しない。`ACCESS_ACCOUNT_ID` と `ACCESS_SCOPE_JSON` を Environment Variables に登録し、トークン、本人メール、`ACCESS_EXPECTED_JSON` は Environment Secrets に限定する。#17 の cloudflare-builds-read / CLOUDFLARE_BUILDS_READ_TOKEN と分離する。
+2. 下記の Google IdP の種類、有効性、Test 成功、対象アプリで唯一許可された ID を初回と変更時に確認する。本人がアプリとポリシーの ID・名称、優先順位、セッション、有効範囲を意図した設定と照らし合わせ、確認した内容を期待値として記録する。現状を無条件にコピーしない。
+3. GitHub の Settings → Environments で **cloudflare-access-read** を用意。Selected branches and tags で branch の main だけを許可し、タグ・PR は許可しない。main 自体を保護し、下記の単独運用向け制限を適用する。保護できない場合は登録・実行しない。`ACCESS_ACCOUNT_ID` と `ACCESS_SCOPE_JSON` を Environment Variables に登録し、トークン、本人メール、`ACCESS_EXPECTED_JSON` は Environment Secrets に限定する。#17 の cloudflare-builds-read / CLOUDFLARE_BUILDS_READ_TOKEN と分離する。
 
 | Environment の種類 | 名前                         | 登録内容                                                                                                                                                                                                                                                     |
 | ------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -22,12 +22,12 @@ Variables に登録できるのは非機密情報のみ。照合スクリプト�
 
 hostname はスキーム・ポートなしの小文字、path はルートなら /、他は /news のような単純なパス。Worker 全体なら worker_id を指定し path は /。公開 URI だけの構成では worker_id を null とする。Worker のみでホストの裏付けが返らない場合、複数の宛先、ワイルドカード等は停止する。メール、実値 JSON、トークンをファイル、コマンド引数、PR、ログに書かない。
 
-## 単独運用の承認設定
+## 単独運用の制限
 
-所有者 `ttokutake`（`github.actor_id` は文字列 `'8026028'`）本人の手動起動だけを許可する。本人が毎回、起動と承認を別々に行う。期待値の確認も実行の承認も本人が行い、二人目の承認は求めない。この自己承認は誤操作を防ぐためのもので、独立したレビューにはならない。
+ワークフローは所有者 `ttokutake`（`github.actor_id` は文字列 `'8026028'`）による保護 main の手動起動だけを受け付ける。本番設定を変更しないため、**cloudflare-access-read** の **Required reviewers** は設定せず、起動後の再承認は行わない。この扱いを書き込みやデプロイ用の Environment に広げない。
 
-- Settings → Environments → **cloudflare-access-read** で **Required reviewers** を有効にし、`ttokutake` だけを指定する。**Prevent self-review** はオフにして保存する。オンの場合は起動者以外の承認者が必要になる。
-- **Allow administrators to bypass configured protection rules** をオフにする。管理者バイパスは使わない。ワークフローだけでは承認待ちを強制できないため、実行前にブラウザで main の保護、対象ブランチ、承認設定と Cloudflare 側の実設定を毎回確認する。条件がそろわない場合は起動しない。
+- Environment は main ブランチだけを許可し、main の保護も維持する。管理者によるバイパスを有効にしない。照合コード、対象、期待値を変更するときは所有者が事前にレビューする。
+- 起動時の `reviewed` は初回または変更時に上記の確認を済ませたことを意味する。同じ対象を再照合するためにダッシュボードの確認を繰り返す必要はない。対象や IdP・認証経路に心当たりのない変更がある場合は照合だけで済ませない。
 
 ## 実行と判定
 
@@ -35,14 +35,14 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 - 通常は mode の既定値 compare で共通3項目と ACCESS_EXPECTED_JSON（本人が意図した設定と照合して記録した11項目）を使用する。初回成功は11項目の一致を意味しない。未設定時に別モードへ自動移行しない。手動入力欄に実値を入れない。
 
 - PR では Node 26 で `node --test infra/access/audit.test.mjs`。標準 fetch の代わりにローカルの固定応答を使用し、資格情報は不要。
-- 実測はレビュー済みのコードが保護 main に入った後のみ。Actions → Access read-only comparison → Run workflow で main を選び、上記確認後に reviewed をオンにする。起動後は本人が Actions の実行画面で **Review deployments** を開き、対象 SHA が現在の main と一致すること、ワークフローと照合コードを確認する。**cloudflare-access-read** を選択し、**Approve and deploy** で明示承認する。未確認なら実行しない。条件を満たさずスキップされたジョブは照合結果に数えない。再実行は拒否する。
-- 両モードとも本人の手動起動後、Access の承認前に別ジョブが cloudflare-builds-read の既存の CLOUDFLARE_ACCOUNT_ID、CLOUDFLARE_WORKER_TAG と専用 Secret CLOUDFLARE_BUILDS_READ_TOKEN を使用する。[Get Worker](https://developers.cloudflare.com/api/workers/methods/get/) で固定名の Worker だけを取得し、名前、登録タグとの一致、有効な HTTPS の workers.dev URL を確認する。Workers Metadata Read で取得できなければ停止する。既存の Variables は自動マスクされず、アカウント ID がステップに表示され得る。取得した ID は Builds と同じマスク処理後に同一ジョブ内だけで照合する。
-- ジョブ間で渡すのは用途、run ID、コミット、アカウント、Worker ID、HTTPS ホストと取得時刻（分）から作る SHA-256 のみ。本人承認後、一覧・詳細のそれぞれで Worker の domain と self_hosted_domains が両方欠ける場合だけ、ルート限定で現在の分と直前9分の証拠を照合する。明示された矛盾は拒否する。期限切れなら新規に手動起動して承認する。
+- 実測はレビュー済みのコードが保護 main に入った後のみ。Actions → Access read-only comparison → Run workflow で main を選び、上記確認後に reviewed をオンにする。起動後の承認操作は不要。条件を満たさずスキップされたジョブは照合結果に数えない。再実行は拒否する。
+- 両モードとも本人の手動起動後、照合に先立って別ジョブが cloudflare-builds-read の既存の CLOUDFLARE_ACCOUNT_ID、CLOUDFLARE_WORKER_TAG と専用 Secret CLOUDFLARE_BUILDS_READ_TOKEN を使用する。[Get Worker](https://developers.cloudflare.com/api/workers/methods/get/) で固定名の Worker だけを取得し、名前、登録タグとの一致、有効な HTTPS の workers.dev URL を確認する。Workers Metadata Read で取得できなければ停止する。既存の Variables は自動マスクされず、アカウント ID がステップに表示され得る。取得した ID は Builds と同じマスク処理後に同一ジョブ内だけで照合する。
+- ジョブ間で渡すのは用途、run ID、コミット、アカウント、Worker ID、HTTPS ホストと取得時刻（分）から作る SHA-256 のみ。続く照合では、一覧・詳細のそれぞれで Worker の domain と self_hosted_domains が両方欠ける場合だけ、ルート限定で現在の分と直前9分の証拠を照合する。明示された矛盾は拒否する。期限切れなら新規に手動起動する。
 - 対象 SHA を checkout し、依存追加なしで `node infra/access/audit.mjs` を実行。専用の環境値はこのステップだけに渡す。PR の checkout、成果物、入力 JSON は使わない。
 - 公式 API の https://api.cloudflare.com/client/v4/accounts/{account_id}/access/ 配下で [apps 一覧](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/list/)、[apps/{application_id}](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/get/)、[policies/{policy_id}](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/) を GET する。リダイレクト禁止、各15秒。IdP 設定や OAuth 資格情報は取得しない。
 - 一覧と詳細の両方で対象、名称、宛先、許可 IdP 1件、リダイレクト、セッション、ポリシー紐付けと順位を比較。ポリシーは reusable、app_count が1、allow、include が厳密に単一 email、require と exclude は明示的な空配列。追加の承認・分離・理由要求や OPTIONS バイパスが有効なら停止。
 - 終了0の **MATCH: checked fields only** は比較項目だけの一致。IdP の稼働、別ゾーン、一覧から不可視の設定、Worker 実ルート、セッションや実効的な認可は証明しない。API の実際の返却形式も初回実測待ち。
-- 終了1の **STOP** は未確認。scope モードのコードは停止段階を示し、原因を断定しない。`INPUT` は入力、`API` は各 GET の通信・応答形式、`INVENTORY` は一覧の完全性、`TARGET` は対象の特定・経路・関連付け、`WORKER_HOST` は Worker のホスト確認に必要な上位フィールドが両方欠落、`POLICY_CHECK` はアプリとポリシーの最終照合を示す。
+- 終了1の **STOP** は未確認。scope モードのコードは停止段階を示し、原因を断定しない。`INPUT` は入力、`API` は各 GET の通信・応答形式、`INVENTORY` は一覧の完全性、`TARGET` は対象の特定・経路・関連付け、`WORKER_HOST` は Worker のホスト確認に必要な上位フィールドが両方欠落。最終照合の `POLICY_*` は不一致または項目不足の分類だけを返す。`POLICY_SHAPE` は比較形式、`POLICY_APP` はアプリ、`POLICY_IDP` は IdP 参照、`POLICY_SESSION` はリダイレクトとセッション、`POLICY_OPTIONS` はバイパス等、`POLICY_BINDING` と `POLICY_BINDING_FIELDS` は紐付けとその整合性、`POLICY_DECISION` は判定の種類、`POLICY_REUSE` は再利用・利用件数、`POLICY_INCLUDE` は許可対象、`POLICY_FILTERS` は必須・除外規則を指す。返却が不正な場合は `POLICY_CHECK` で停止する。
 - compare モードの inputs は入力、scope は一覧の件数・ページ情報不足、複数ページ、同一ホスト、他 Worker や不明なアプリなど。drift or incomplete fields は差分または必要項目不足。invalid input or API failure は JSON 不正、403、429、タイムアウト、API エラー等。値や応答本文は表示しない。権限やレスポンス仕様を非公開で点検し、不明なら停止を維持する。別トークンへの切替や自動修正は行わない。
 
 ## Google OAuth の手動設定手順
