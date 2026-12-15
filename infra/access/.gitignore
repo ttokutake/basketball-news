@@ -4,3 +4,4 @@
 !audit.test.mjs
 !README.md
 !expected.example.json
+!worker.mjs
