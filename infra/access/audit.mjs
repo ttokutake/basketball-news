@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual as equal } from "node:util";
+import { appDurationPlan, appIntent } from "./application-intent.mjs";
 import template from "./expected.example.json" with { type: "json" };
 import { intent, seconds } from "./policy-intent.mjs";
 import { verified } from "./worker.mjs";
@@ -104,7 +105,7 @@ function filterShape(policy, key) {
   return value.length === 0 && equal(value, []) ? "EMPTY" : "NONEMPTY";
 }
 
-function mismatch(app, policy, e, email, env) {
+function mismatch(app, policy, e, email, env, desiredAppDuration) {
   const binding = one(app.policies);
   if (
     app.id !== e.application_id ||
@@ -116,7 +117,9 @@ function mismatch(app, policy, e, email, env) {
   if (!equal(app.allowed_idps, [e.google_idp_id])) return "POLICY_IDP";
   if (
     app.auto_redirect_to_identity !== e.auto_redirect ||
-    app.session_duration !== e.session_duration
+    (desiredAppDuration === "preserve"
+      ? app.session_duration !== e.session_duration
+      : seconds(app.session_duration) !== seconds(desiredAppDuration))
   )
     return "POLICY_SESSION";
   if (
@@ -169,6 +172,7 @@ export async function audit(
   request = fetch,
   review,
   desiredPolicyDuration = "preserve",
+  { appDuration = "preserve", planApp = false } = {},
 ) {
   let stage = "INPUT";
   const stop = (legacy) =>
@@ -279,10 +283,23 @@ export async function audit(
     const { result: policy } = await get(`policies/${e.policy_id}`);
     stage = "POLICY_CHECK";
     if (initial) e.policy_name = policy.name;
+    // A plan may accept an intentional duration diff, but the list and
+    // detail must agree about the current app lifetime before planning.
+    const compareDuration = initial
+      ? "preserve"
+      : planApp && appDuration !== "preserve"
+        ? app.session_duration
+        : appDuration;
+    if (
+      !initial &&
+      appDuration !== "preserve" &&
+      seconds(compareDuration) === null
+    )
+      return "STOP: APP_SESSION_UNPROVEN";
     const reason = !valid(e)
       ? invalidPolicyShape(e)
-      : (mismatch(app, policy, e, email, env) ??
-        mismatch(listed, policy, e, email, env));
+      : (mismatch(app, policy, e, email, env, compareDuration) ??
+        mismatch(listed, policy, e, email, env, compareDuration));
     if (reason) {
       stage = reason;
       return stop("STOP: drift or incomplete fields");
@@ -294,6 +311,8 @@ export async function audit(
         seconds(policy.session_duration) !== seconds(desiredPolicyDuration))
     )
       return "STOP: policy session duration drift";
+    if (!initial && planApp)
+      return appDurationPlan(appDuration, app.session_duration);
     if (!initial && review)
       return review(policy, [one(listed.policies), one(app.policies)]);
     return initial
@@ -309,6 +328,7 @@ export async function audit(
 export async function auditDeclared(env, request = fetch, read = readFile) {
   if (env.ACCESS_MODE === "scope") return audit(env, request);
   let desired;
+  let desiredApp;
   try {
     desired = intent(
       await read(new URL("./policy.json", import.meta.url), "utf8"),
@@ -316,12 +336,28 @@ export async function auditDeclared(env, request = fetch, read = readFile) {
   } catch {
     return "STOP: invalid policy declaration";
   }
-  return audit(env, request, undefined, desired);
+  try {
+    desiredApp = appIntent(
+      await read(new URL("./application.json", import.meta.url), "utf8"),
+    );
+  } catch {
+    return "STOP: invalid application declaration";
+  }
+  const planApp = env.ACCESS_MODE === "app-plan";
+  return audit(
+    planApp ? { ...env, ACCESS_MODE: "compare" } : env,
+    request,
+    undefined,
+    desired,
+    { appDuration: desiredApp, planApp },
+  );
 }
 
 if (import.meta.main) {
   const result = await auditDeclared(process.env);
-  const ok = result.startsWith("MATCH:") || result.startsWith("SCOPE OK:");
+  const ok = ["MATCH:", "SCOPE OK:", "PLAN:"].some((prefix) =>
+    result.startsWith(prefix),
+  );
   console.log(result);
   process.exitCode = ok ? 0 : 1;
 }
