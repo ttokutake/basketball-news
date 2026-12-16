@@ -321,6 +321,37 @@ export async function audit(
         seconds(policy.session_duration) !== seconds(desiredPolicyDuration))
     )
       return "STOP: policy session duration drift";
+    const workerMode =
+      !initial &&
+      (planApp || recordAppShape) &&
+      appDuration === "preserve" &&
+      !Object.hasOwn(app, "domain") &&
+      !Object.hasOwn(listed, "domain");
+    if (workerMode) {
+      let shape = "WORKER_PRECONDITION_FAILED";
+      const draft = workerPreserveDraft(
+        listed,
+        app,
+        e,
+        account,
+        policy,
+        (reason) => {
+          shape = reason;
+        },
+      );
+      if (planApp) {
+        if (!draft) return `STOP: APP_PAYLOAD_UNPROVEN_${shape}`;
+        recordAppPreserve?.({
+          account,
+          app,
+          policy,
+          payload: draft,
+          expected: e,
+        });
+        return "PLAN: APP_WORKER_PRESERVE_DRAFT_ONLY";
+      }
+      recordAppShape(draft ? "WORKER_DRAFT_READY" : shape);
+    }
     if (!initial && planApp) {
       const result = appDurationPlan(appDuration, app.session_duration);
       if (result.startsWith("STOP:")) return result;
@@ -334,24 +365,10 @@ export async function audit(
         result === "PLAN: APP_SHORTEN_ONLY"
           ? applicationPayload(appDuration, listed, app, e, account, report)
           : applicationSnapshot(listed, app, e, account, report);
-      const workerDraft =
-        !payload && appDuration === "preserve"
-          ? workerPreserveDraft(listed, app, e, account, policy)
-          : null;
-      if (workerDraft) {
-        recordAppPreserve?.({
-          account,
-          app,
-          policy,
-          payload: workerDraft,
-          expected: e,
-        });
-        return "PLAN: APP_WORKER_PRESERVE_DRAFT_ONLY";
-      }
       if (!payload) return `STOP: APP_PAYLOAD_UNPROVEN_${reasonCode}`;
       return appDuration === "preserve" ? "PLAN: APP_PAYLOAD_READY" : result;
     }
-    if (!initial && recordAppShape) {
+    if (!initial && recordAppShape && !workerMode) {
       let shape = "PROJECTABLE";
       applicationSnapshot(listed, app, e, account, (reason) => {
         shape = reason;
@@ -405,12 +422,14 @@ export async function auditDeclared(
 }
 
 if (import.meta.main) {
-  const scheduled = process.env.GITHUB_EVENT_NAME === "schedule";
+  const automatic = ["schedule", "push"].includes(
+    process.env.GITHUB_EVENT_NAME,
+  );
   const result = await auditDeclared(
     process.env,
     fetch,
     readFile,
-    scheduled ? (shape) => console.log(`APP PREFLIGHT: ${shape}`) : undefined,
+    automatic ? (shape) => console.log(`APP PREFLIGHT: ${shape}`) : undefined,
   );
   const ok = ["MATCH:", "SCOPE OK:", "PLAN:"].some((prefix) =>
     result.startsWith(prefix),
