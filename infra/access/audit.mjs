@@ -320,11 +320,15 @@ export async function audit(
       if (result.startsWith("STOP:")) return result;
       if (seconds(app.session_duration) === null)
         return "STOP: APP_SESSION_UNPROVEN";
+      let reasonCode = "UNKNOWN";
+      const report = (code) => {
+        reasonCode = code;
+      };
       const payload =
         result === "PLAN: APP_SHORTEN_ONLY"
-          ? applicationPayload(appDuration, listed, app, e, account)
-          : applicationSnapshot(listed, app, e, account);
-      if (!payload) return "STOP: APP_PAYLOAD_UNPROVEN";
+          ? applicationPayload(appDuration, listed, app, e, account, report)
+          : applicationSnapshot(listed, app, e, account, report);
+      if (!payload) return `STOP: APP_PAYLOAD_UNPROVEN_${reasonCode}`;
       return appDuration === "preserve" ? "PLAN: APP_PAYLOAD_READY" : result;
     }
     if (!initial && review)
