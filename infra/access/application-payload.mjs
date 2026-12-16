@@ -1,6 +1,7 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import { appDurationPlan } from "./application-intent.mjs";
 import { seconds } from "./policy-intent.mjs";
+import { documentedConnectionRules } from "./preserve.mjs";
 
 // Only documented self-hosted request fields with a scalar/array shape we
 // can preserve. Do not guess whether an unknown response field is writable.
@@ -88,7 +89,9 @@ function project(app, expected, account, reject, workerPolicy) {
         linkFields.has(key) ||
         (workerPolicy &&
           ((key === "uid" && link.uid === link.id) ||
-            (key === "session_duration" &&
+            ((key === "session_duration" ||
+              (key === "connection_rules" &&
+                documentedConnectionRules(link[key]))) &&
               Object.hasOwn(workerPolicy, key) &&
               equal(link[key], workerPolicy[key])))),
     )
@@ -140,13 +143,7 @@ function domainShape(app, hostname) {
 
 // The no-write preflight uses the actual current value, even when no new
 // lifetime is configured. A valid snapshot is not authorization to send it.
-export function applicationSnapshot(
-  listed,
-  app,
-  expected,
-  account,
-  report = () => {},
-) {
+function projectSnapshot(listed, app, expected, account, report, workerPolicy) {
   function reject(reason) {
     report(reason);
     return null;
@@ -154,14 +151,26 @@ export function applicationSnapshot(
   if (seconds(app.session_duration) === null) return reject("DURATION");
   let detailShape = "OK";
   let listShape = "OK";
-  const before = project(app, expected, account, (code) => {
-    detailShape = code;
-    return null;
-  });
-  const inventory = project(listed, expected, account, (code) => {
-    listShape = code;
-    return null;
-  });
+  const before = project(
+    app,
+    expected,
+    account,
+    (code) => {
+      detailShape = code;
+      return null;
+    },
+    workerPolicy,
+  );
+  const inventory = project(
+    listed,
+    expected,
+    account,
+    (code) => {
+      listShape = code;
+      return null;
+    },
+    workerPolicy,
+  );
   const detailDomain = domainShape(app, expected.hostname);
   const listDomain = domainShape(listed, expected.hostname);
   if (detailDomain !== "EXACT" || listDomain !== "EXACT") {
@@ -171,6 +180,13 @@ export function applicationSnapshot(
           ? "SAME"
           : "DIFFERENT"
         : "UNPROVEN";
+    if (
+      workerPolicy &&
+      detailDomain === "ABSENT" &&
+      listDomain === "ABSENT" &&
+      agreement === "SAME"
+    )
+      return before;
     return reject(
       `DETAIL_DOMAIN_${detailDomain}_LIST_DOMAIN_${listDomain}_DETAIL_${detailShape}_LIST_${listShape}_REST_${agreement}`,
     );
@@ -180,6 +196,16 @@ export function applicationSnapshot(
   return equal(before, inventory)
     ? { ...before, domain: app.domain }
     : reject("LIST_DETAIL_DISAGREE");
+}
+
+export function applicationSnapshot(
+  listed,
+  app,
+  expected,
+  account,
+  report = () => {},
+) {
+  return projectSnapshot(listed, app, expected, account, report);
 }
 
 export function applicationPayload(
@@ -204,7 +230,14 @@ export function applicationPayload(
 
 // Read-only preparation for a same-value Worker-app probe. This path
 // never accepts a desired duration or manufactures a domain.
-export function workerPreserveDraft(listed, app, expected, account, policy) {
+export function workerPreserveDraft(
+  listed,
+  app,
+  expected,
+  account,
+  policy,
+  report = () => {},
+) {
   if (
     domainShape(app, expected.hostname) !== "ABSENT" ||
     domainShape(listed, expected.hostname) !== "ABSENT" ||
@@ -215,9 +248,9 @@ export function workerPreserveDraft(listed, app, expected, account, policy) {
     policy.reusable !== true ||
     policy.app_count !== 1 ||
     policy.decision !== "allow"
-  )
+  ) {
+    report("WORKER_PRECONDITION_FAILED");
     return null;
-  const detail = project(app, expected, account, () => null, policy);
-  const inventory = project(listed, expected, account, () => null, policy);
-  return detail && inventory && equal(detail, inventory) ? detail : null;
+  }
+  return projectSnapshot(listed, app, expected, account, report, policy);
 }

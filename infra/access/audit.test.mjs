@@ -1952,9 +1952,7 @@ test("scheduled shape reporting reuses the baseline GETs and success verdict", a
   const compare = (env, request) =>
     auditDeclared(env, request, undefined, (shape) => notes.push(shape));
   assert.equal(await f.run(undefined, compare), "MATCH: checked fields only");
-  assert.deepEqual(notes, [
-    "DETAIL_DOMAIN_ABSENT_LIST_DOMAIN_ABSENT_DETAIL_OK_LIST_OK_REST_SAME",
-  ]);
+  assert.deepEqual(notes, ["WORKER_DRAFT_READY"]);
   assert.equal(f.calls.length, 3);
   assert.ok(f.calls.every((call) => call[1] === "GET"));
 
@@ -2160,4 +2158,73 @@ test("Worker app probe backs up, writes once, and confirms unchanged Access", as
     "STOP: APP_STATE_POSTCHECK_FAILED",
   );
   assert.equal(writes, 3);
+});
+
+test("automatic Worker check and manual plan share the same read-only draft decision", async () => {
+  for (const scenario of [
+    "minimal",
+    "uidAndDuration",
+    "bindingRdp",
+    "rdpMismatch",
+    "badRdp",
+    "unknownApp",
+    "unknownLink",
+    "mismatchedList",
+    "wrongIdp",
+  ]) {
+    const f = await bound();
+    f.policy.session_duration = "24h";
+    const link = f.app.policies[0];
+    if (scenario !== "minimal")
+      Object.assign(link, {
+        uid: f.policy.id,
+        session_duration: f.policy.session_duration,
+      });
+    if (["bindingRdp", "rdpMismatch", "badRdp"].includes(scenario)) {
+      f.policy.connection_rules = { rdp: {} };
+      link.connection_rules = { rdp: {} };
+    }
+    if (scenario === "rdpMismatch") link.connection_rules = {};
+    if (scenario === "badRdp") {
+      link.connection_rules = { rdp: { bad: "no" } };
+      f.policy.connection_rules = structuredClone(link.connection_rules);
+    }
+    if (scenario === "unknownApp") f.app.extra = "bogus";
+    if (scenario === "unknownLink") link.bogus = 123;
+    if (scenario === "mismatchedList")
+      f.apps[0] = { ...f.app, allow_iframe: true };
+    if (scenario === "wrongIdp") f.app.allowed_idps = [];
+    const notes = [];
+    let called = false;
+    const automatic = await f.run(undefined, (env, request) =>
+      auditDeclared(
+        env,
+        request,
+        undefined,
+        (reason) => notes.push(reason),
+        () => {
+          called = true;
+        },
+      ),
+    );
+    assert.equal(called, false);
+    assert.equal(f.calls.length, 3);
+    assert.ok(f.calls.every((call) => call[1] === "GET"));
+    assert.equal(automatic.startsWith("MATCH:"), scenario !== "wrongIdp");
+    f.calls.length = 0;
+    f.env.ACCESS_MODE = "app-plan";
+    const manual = await f.run(undefined, (env, request) =>
+      auditDeclared(env, request, undefined, undefined, () => {
+        called = true;
+      }),
+    );
+    const ready = ["minimal", "uidAndDuration", "bindingRdp"].includes(
+      scenario,
+    );
+    assert.equal(called, ready);
+    assert.equal(notes.includes("WORKER_DRAFT_READY"), ready);
+    assert.equal(manual.startsWith("PLAN:"), ready);
+    assert.equal(f.calls.length, 3);
+    assert.ok(f.calls.every((call) => call[1] === "GET"));
+  }
 });
