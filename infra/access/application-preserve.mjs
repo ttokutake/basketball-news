@@ -33,12 +33,7 @@ function stableApp(app) {
 export function draftReference(account, app, policy, payload, expected) {
   const scope = {
     account,
-    app: app.id,
-    policy: policy.id,
-    worker: expected.worker_id,
-    google: expected.google_idp_id,
-    duration: expected.session_duration,
-    precedence: expected.precedence,
+    target: stamp([account, app.id]),
   };
   checked(expected.hostname === host);
   return {
@@ -51,15 +46,9 @@ function reference(value) {
   checked(
     value &&
       hex(value.account, 32) &&
-      hex(value.worker, 32) &&
-      [value.app, value.policy, value.google].every(
-        (id) => typeof id === "string" && uuid.test(id),
-      ) &&
+      hex(value.target, 64) &&
       hex(value.full, 64) &&
-      hex(value.stable, 64) &&
-      typeof value.duration === "string" &&
-      Number.isSafeInteger(value.precedence) &&
-      value.precedence >= 0,
+      hex(value.stable, 64),
   );
   return value;
 }
@@ -86,7 +75,7 @@ function api(ref, token, request) {
         !body.errors.length &&
         body.result,
     );
-    return body.result;
+    return path.startsWith("apps?") ? body : body.result;
   };
 }
 export async function denied(request) {
@@ -118,23 +107,60 @@ export async function appProbe(
   const ref = reference(approved);
   checked(typeof token === "string" && /^\S+$/.test(token));
   const call = api(ref, token, request);
-  const appPath = `apps/${ref.app}`;
-  const policyPath = `policies/${ref.policy}`;
+  const inventory = await call("apps?page=1&per_page=50");
+  const items = inventory.result;
+  checked(
+    Array.isArray(items) &&
+      items.length <= 50 &&
+      inventory.result_info?.page === 1 &&
+      inventory.result_info.total_pages === 1 &&
+      inventory.result_info.total_count === items.length &&
+      items.every((app) => typeof app?.id === "string" && uuid.test(app.id)) &&
+      new Set(items.map((app) => app.id.toLowerCase())).size === items.length,
+  );
+  const candidates = items.filter(
+    (app) => stamp([ref.account, app.id]) === ref.target,
+  );
+  checked(candidates.length === 1);
+  const [listed] = candidates;
+  const destination = listed.destinations?.[0];
+  checked(
+    listed.destinations?.length === 1 &&
+      destination?.type === "worker" &&
+      hex(destination.worker_id, 32) &&
+      !items.some(
+        (other) =>
+          other.id !== listed.id &&
+          other.destinations?.some?.(
+            (d) => d?.worker_id === destination.worker_id,
+          ),
+      ),
+  );
+  const appPath = `apps/${listed.id}`;
   const app = await call(appPath);
+  const link = app.policies?.[0];
+  checked(typeof link?.id === "string" && uuid.test(link.id));
+  const policyPath = `policies/${link.id}`;
   const policy = await call(policyPath);
   const expected = {
     hostname: host,
     path: "/",
-    application_id: ref.app,
-    policy_id: ref.policy,
-    worker_id: ref.worker,
-    google_idp_id: ref.google,
-    session_duration: ref.duration,
-    precedence: ref.precedence,
+    application_id: listed.id,
+    policy_id: link.id,
+    worker_id: destination.worker_id,
+    google_idp_id: app.allowed_idps?.[0],
+    session_duration: app.session_duration,
+    precedence: link.precedence,
     app_name: app.name,
     auto_redirect: app.auto_redirect_to_identity,
   };
-  const payload = workerPreserveDraft(app, app, expected, ref.account, policy);
+  const payload = workerPreserveDraft(
+    listed,
+    app,
+    expected,
+    ref.account,
+    policy,
+  );
   checked(payload && stamp({ app, policy, payload }) === ref.full);
   await confirmMain();
   await denied(request);
@@ -148,7 +174,7 @@ export async function appProbe(
   let accepted = false;
   try {
     const result = await call(appPath, payload);
-    accepted = result.id === ref.app;
+    accepted = result.id === listed.id;
   } catch {
     // No retry: a transport failure can occur after the API committed.
   }

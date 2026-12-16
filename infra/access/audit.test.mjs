@@ -2051,6 +2051,13 @@ test("Worker app probe backs up, writes once, and confirms unchanged Access", as
     f.expected,
   );
   let state = structuredClone(f.app);
+  assert.deepEqual(Object.keys(ref).sort(), [
+    "account",
+    "full",
+    "stable",
+    "target",
+  ]);
+  let duplicate = false;
   let capsule;
   let writes = 0;
   let denyReads = 0;
@@ -2075,15 +2082,24 @@ test("Worker app probe backs up, writes once, and confirms unchanged Access", as
     assert.ok(
       route.pathname.startsWith(`/client/v4/accounts/${ref.account}/access/`),
     );
+    if (route.pathname.endsWith("/apps")) {
+      const data = duplicate ? [state, { ...state, id: id(8) }] : [state];
+      return Response.json({
+        success: true,
+        errors: [],
+        result: data,
+        result_info: { page: 1, total_pages: 1, total_count: data.length },
+      });
+    }
     if (opts.method === "PUT") {
       writes++;
-      assert.ok(route.pathname.endsWith(`/apps/${ref.app}`));
+      assert.ok(route.pathname.endsWith(`/apps/${f.app.id}`));
       assert.deepEqual(JSON.parse(opts.body), draft);
       if (rejectWrite) throw new Error("transport");
       state.updated_at = "2026-12-16T00:00:00Z";
       if (driftOnWrite) state.allowed_idps = [id(9)];
     }
-    const result = route.pathname.endsWith(`/apps/${ref.app}`)
+    const result = route.pathname.endsWith(`/apps/${f.app.id}`)
       ? state
       : f.policy;
     return Response.json({ success: true, errors: [], result });
@@ -2131,6 +2147,12 @@ test("Worker app probe backs up, writes once, and confirms unchanged Access", as
   );
   assert.equal(writes, 2);
 
+  duplicate = true;
+  await assert.rejects(() =>
+    appProbe(ref, "fixture-token", { ...io, sealed: capsule }),
+  );
+  assert.equal(writes, 2);
+  duplicate = false;
   rejectWrite = false;
   driftOnWrite = true;
   assert.equal(
