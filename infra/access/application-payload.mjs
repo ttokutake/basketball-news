@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import { appDurationPlan } from "./application-intent.mjs";
+import { seconds } from "./policy-intent.mjs";
 
 // Only documented self-hosted request fields with a scalar/array shape we
 // can preserve. Do not guess whether an unknown response field is writable.
@@ -119,14 +120,23 @@ function project(app, expected, account) {
   return body;
 }
 
+// The no-write preflight uses the actual current value, even when no new
+// lifetime is configured. A valid snapshot is not authorization to send it.
+export function applicationSnapshot(listed, app, expected, account) {
+  if (seconds(app.session_duration) === null) return null;
+  const before = project(app, expected, account);
+  return before && equal(before, project(listed, expected, account))
+    ? before
+    : null;
+}
+
 export function applicationPayload(desired, listed, app, expected, account) {
   if (
     appDurationPlan(desired, app.session_duration) !== "PLAN: APP_SHORTEN_ONLY"
   )
     return null;
-  const before = project(app, expected, account);
-  if (!before || !equal(before, project(listed, expected, account)))
-    return null;
+  const before = applicationSnapshot(listed, app, expected, account);
+  if (!before) return null;
   return {
     apply: { ...structuredClone(before), session_duration: desired },
     restore: before,
