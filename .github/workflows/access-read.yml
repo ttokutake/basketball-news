@@ -10,12 +10,15 @@ on:
         type: choice
         required: true
         default: compare
-        options: [compare, scope, app-plan]
-      reviewed:
-        description: Confirmed dedicated scope, Google IdP test and policy ownership in dashboard
-        type: boolean
-        required: true
-        default: false
+        options: [compare, scope, app-plan, app-preserve]
+      revision:
+      description: Exact reviewed main SHA (required only for app-preserve)
+      type: string
+    reviewed:
+      description: Confirmed dedicated scope, Google IdP test and policy ownership in dashboard
+      type: boolean
+      required: true
+      default: false
 permissions:
   contents: read
 concurrency:
@@ -57,6 +60,8 @@ jobs:
           REGISTERED_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG == env.VERIFIED_TAG && env.VERIFIED_TAG || 'invalid' }}
         run: node infra/access/worker.mjs --confirm
   compare:
+    outputs:
+      approved: ${{ steps.app-preflight.outputs.approved }}
     needs: worker
     if: >-
       needs.worker.outputs.proof != '' &&
@@ -82,6 +87,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Check reviewed Access scope or baseline
+        if: github.event_name != 'workflow_dispatch' || inputs.mode != 'app-preserve'
         env:
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
           ACCESS_REVIEWED: ${{ github.event_name == 'schedule' || inputs.reviewed }}
@@ -92,6 +98,64 @@ jobs:
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
         run: node infra/access/audit.mjs
+
+      - name: Prepare one identical app update
+        id: app-preflight
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'app-preserve'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ inputs.revision }}
+          WORKER_PROOF: ${{ needs.worker.outputs.proof }}
+          ACCESS_REVIEWED: ${{ inputs.reviewed }}
+          ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
+          ACCESS_EXPECTED_JSON: ${{ secrets.ACCESS_EXPECTED_JSON }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
+        run: node infra/access/application-preserve.mjs --preflight
+  preserve-app:
+    needs: compare
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'app-preserve' &&
+      inputs.reviewed && github.sha == inputs.revision &&
+      github.repository == 'ttokutake/basketball-news' && github.repository_id == '1488747351' &&
+      github.actor == 'ttokutake' && github.actor_id == '8026028' &&
+      github.triggering_actor == github.actor && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      needs.compare.outputs.approved != ''
+    environment: cloudflare-access-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: infra/access
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Recheck scope and seal an encrypted backup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ inputs.revision }}
+          APP_APPROVED: ${{ needs.compare.outputs.approved }}
+          CLOUDFLARE_ACCESS_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_WRITE_TOKEN }}
+        run: node infra/access/application-preserve.mjs --stage
+      - name: Keep encrypted evidence for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: access-app-rollback-sealed
+          path: ${{ runner.temp }}/access-app-rollback.sealed
+          retention-days: 1
+          if-no-files-found: error
+      - name: Send no more than one same-value PUT and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ inputs.revision }}
+          APP_APPROVED: ${{ needs.compare.outputs.approved }}
+          CLOUDFLARE_ACCESS_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_WRITE_TOKEN }}
+        run: node infra/access/application-preserve.mjs --put
   scheduled-skip:
     needs: compare
     if: ${{ always() && github.event_name == 'schedule' && needs.compare.result == 'skipped' }}

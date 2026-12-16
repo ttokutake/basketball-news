@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { applicationPayload } from "./application-payload.mjs";
+import {
+  applicationPayload,
+  workerPreserveDraft,
+} from "./application-payload.mjs";
+import { appProbe, draftReference } from "./application-preserve.mjs";
 import { audit, auditDeclared } from "./audit.mjs";
 import { auditForPolicy, checkRecoverySource, plan, select } from "./plan.mjs";
 import { intent } from "./policy-intent.mjs";
@@ -1869,7 +1873,9 @@ test("app preflight checks both current observations without a new duration", as
     f.env.ACCESS_MODE = "app-plan";
     assert.equal(
       await f.run(undefined, auditDeclared),
-      `STOP: APP_PAYLOAD_UNPROVEN_DETAIL_DOMAIN_${absent === "list" ? "EXACT" : "ABSENT"}_LIST_DOMAIN_${absent === "detail" ? "EXACT" : "ABSENT"}_DETAIL_OK_LIST_OK_REST_SAME`,
+      absent === "both"
+        ? "PLAN: APP_WORKER_PRESERVE_DRAFT_ONLY"
+        : `STOP: APP_PAYLOAD_UNPROVEN_DETAIL_DOMAIN_${absent === "list" ? "EXACT" : "ABSENT"}_LIST_DOMAIN_${absent === "detail" ? "EXACT" : "ABSENT"}_DETAIL_OK_LIST_OK_REST_SAME`,
     );
     assert.equal(f.calls.length, 3);
     assert.ok(f.calls.every((call) => call[1] === "GET"));
@@ -1957,4 +1963,179 @@ test("scheduled shape reporting reuses the baseline GETs and success verdict", a
   f.app.domain = "never-print.invalid";
   assert.equal(await f.run(undefined, compare), "STOP: scope");
   assert.deepEqual(notes, []);
+});
+
+test("Worker preserve draft does not construct a hostname or inline a reusable policy", async () => {
+  const f = await bound();
+  const policy = {
+    id: f.expected.policy_id,
+    reusable: true,
+    app_count: 1,
+    decision: "allow",
+    session_duration: "24h",
+  };
+  f.app.policies[0].uid = policy.id;
+  f.app.policies[0].session_duration = policy.session_duration;
+  const plan = workerPreserveDraft(
+    f.app,
+    f.app,
+    f.expected,
+    f.env.ACCESS_ACCOUNT_ID,
+    policy,
+  );
+  assert.ok(plan);
+  assert.equal(Object.hasOwn(plan, "domain"), false);
+  assert.deepEqual(plan.destinations, [
+    { type: "worker", worker_id: f.expected.worker_id },
+  ]);
+  assert.deepEqual(plan.policies, [
+    { id: policy.id, precedence: f.expected.precedence },
+  ]);
+  assert.equal(plan.session_duration, f.app.session_duration);
+  const preserve = (app, observed = policy) =>
+    workerPreserveDraft(
+      f.app,
+      app,
+      f.expected,
+      f.env.ACCESS_ACCOUNT_ID,
+      observed,
+    );
+  assert.equal(preserve({ ...f.app, domain: f.expected.hostname }), null);
+  assert.equal(preserve(f.app, { ...policy, session_duration: "12h" }), null);
+  assert.equal(preserve(f.app, { ...policy, app_count: 2 }), null);
+  assert.equal(
+    preserve({ ...f.app, policies: [{ ...f.app.policies[0], uid: id(9) }] }),
+    null,
+  );
+  assert.equal(
+    preserve({ ...f.app, policies: [{ ...f.app.policies[0], unknown: true }] }),
+    null,
+  );
+  assert.equal(
+    preserve({
+      ...f.app,
+      policies: [{ ...f.app.policies[0], account_id: "e".repeat(32) }],
+    }),
+    null,
+  );
+  assert.equal(preserve({ ...f.app, session_duration: "12h" }), null);
+});
+
+test("explicit app plan can inspect a same-value Worker draft without a PUT", async () => {
+  const f = await bound();
+  f.env.ACCESS_MODE = "app-plan";
+  assert.equal(
+    await f.run(undefined, auditDeclared),
+    "PLAN: APP_WORKER_PRESERVE_DRAFT_ONLY",
+  );
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
+});
+
+test("Worker app probe backs up, writes once, and confirms unchanged Access", async () => {
+  const f = await bound();
+  f.expected.hostname = "basketball-news.tadatoshi-tokutake.workers.dev";
+  const draft = workerPreserveDraft(
+    f.app,
+    f.app,
+    f.expected,
+    f.env.ACCESS_ACCOUNT_ID,
+    f.policy,
+  );
+  assert.ok(draft);
+  const ref = draftReference(
+    f.env.ACCESS_ACCOUNT_ID,
+    f.app,
+    f.policy,
+    draft,
+    f.expected,
+  );
+  let state = structuredClone(f.app);
+  let capsule;
+  let writes = 0;
+  let denyReads = 0;
+  let rejectWrite = false;
+  let staleMain = false;
+  let driftOnWrite = false;
+  const request = async (url, opts) => {
+    const route = new URL(url);
+    if (route.host.endsWith(".workers.dev")) {
+      assert.equal(opts.redirect, "manual");
+      assert.equal(opts.headers, undefined);
+      denyReads++;
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location:
+            "https://demo.cloudflareaccess.com/cdn-cgi/access/login/test",
+        },
+      });
+    }
+    assert.equal(opts.redirect, "error");
+    assert.ok(
+      route.pathname.startsWith(`/client/v4/accounts/${ref.account}/access/`),
+    );
+    if (opts.method === "PUT") {
+      writes++;
+      assert.ok(route.pathname.endsWith(`/apps/${ref.app}`));
+      assert.deepEqual(JSON.parse(opts.body), draft);
+      if (rejectWrite) throw new Error("transport");
+      state.updated_at = "2026-12-16T00:00:00Z";
+      if (driftOnWrite) state.allowed_idps = [id(9)];
+    }
+    const result = route.pathname.endsWith(`/apps/${ref.app}`)
+      ? state
+      : f.policy;
+    return Response.json({ success: true, errors: [], result });
+  };
+  const io = {
+    request,
+    confirmMain: async () => {
+      if (staleMain) throw new Error("stale");
+    },
+    save: async (contents) => {
+      capsule = contents;
+    },
+  };
+  assert.equal(
+    await appProbe(ref, "fixture-token", io),
+    "MATCH: APP_BACKUP_SEALED",
+  );
+  assert.equal(writes, 0);
+  assert.equal(capsule.includes(Buffer.from(f.env.ACCESS_OWNER_EMAIL)), false);
+  assert.equal(
+    await appProbe(ref, "fixture-token", { ...io, sealed: capsule }),
+    "MATCH: APP_ONE_PUT_PRESERVED",
+  );
+  assert.equal(writes, 1);
+  assert.equal(denyReads, 6);
+
+  state = structuredClone(f.app);
+  rejectWrite = true;
+  assert.equal(
+    await appProbe(ref, "fixture-token", { ...io, sealed: capsule }),
+    "STOP: APP_PUT_UNCONFIRMED_STATE_MATCHED",
+  );
+  assert.equal(writes, 2);
+  staleMain = true;
+  await assert.rejects(() =>
+    appProbe(ref, "fixture-token", { ...io, sealed: capsule }),
+  );
+  assert.equal(writes, 2);
+  staleMain = false;
+  await assert.rejects(() =>
+    appProbe(ref, "fixture-token", {
+      ...io,
+      sealed: Buffer.alloc(capsule.length),
+    }),
+  );
+  assert.equal(writes, 2);
+
+  rejectWrite = false;
+  driftOnWrite = true;
+  assert.equal(
+    await appProbe(ref, "fixture-token", { ...io, sealed: capsule }),
+    "STOP: APP_STATE_POSTCHECK_FAILED",
+  );
+  assert.equal(writes, 3);
 });

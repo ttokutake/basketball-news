@@ -59,7 +59,7 @@ const linkFields = new Set([
 
 // Called only after audit has verified both observations and their single
 // reusable policy. The payload is never logged by the read-only workflow.
-function project(app, expected, account, reject) {
+function project(app, expected, account, reject, workerPolicy) {
   const uri = expected.hostname;
   const worker = { type: "worker", worker_id: expected.worker_id };
   const link = app.policies?.[0];
@@ -83,7 +83,15 @@ function project(app, expected, account, reject) {
     link?.id !== expected.policy_id ||
     link.precedence !== expected.precedence ||
     (link.account_id !== undefined && link.account_id !== account) ||
-    !Object.keys(link).every((key) => linkFields.has(key))
+    !Object.keys(link).every(
+      (key) =>
+        linkFields.has(key) ||
+        (workerPolicy &&
+          ((key === "uid" && link.uid === link.id) ||
+            (key === "session_duration" &&
+              Object.hasOwn(workerPolicy, key) &&
+              equal(link[key], workerPolicy[key])))),
+    )
   )
     return reject("POLICY_LINK");
 
@@ -192,4 +200,24 @@ export function applicationPayload(
     apply: { ...structuredClone(before), session_duration: desired },
     restore: before,
   };
+}
+
+// Read-only preparation for a same-value Worker-app probe. This path
+// never accepts a desired duration or manufactures a domain.
+export function workerPreserveDraft(listed, app, expected, account, policy) {
+  if (
+    domainShape(app, expected.hostname) !== "ABSENT" ||
+    domainShape(listed, expected.hostname) !== "ABSENT" ||
+    app.session_duration !== expected.session_duration ||
+    listed.session_duration !== expected.session_duration ||
+    seconds(app.session_duration) === null ||
+    policy?.id !== expected.policy_id ||
+    policy.reusable !== true ||
+    policy.app_count !== 1 ||
+    policy.decision !== "allow"
+  )
+    return null;
+  const detail = project(app, expected, account, () => null, policy);
+  const inventory = project(listed, expected, account, () => null, policy);
+  return detail && inventory && equal(detail, inventory) ? detail : null;
 }
