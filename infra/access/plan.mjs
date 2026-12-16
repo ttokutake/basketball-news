@@ -6,6 +6,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
+import { appIntent } from "./application-intent.mjs";
 import { audit } from "./audit.mjs";
 import { declaredHours, intent, seconds } from "./policy-intent.mjs";
 import {
@@ -472,6 +473,9 @@ if (import.meta.main) {
     const base = readFileSync(policyPath, "utf8");
     if (process.argv[2] === "--check") {
       intent(base);
+      appIntent(
+        readFileSync(new URL("./application.json", import.meta.url), "utf8"),
+      );
     } else if (
       [
         "--preserve-preflight",

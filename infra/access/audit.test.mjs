@@ -109,7 +109,11 @@ test("daily checks use the declared policy duration, not the app baseline", asyn
     "utf8",
   ).replace("preserve", "12h");
   const entry = (env, request) =>
-    auditDeclared(env, request, async () => declaration);
+    auditDeclared(env, request, async (url) =>
+      url.pathname.endsWith("/policy.json")
+        ? declaration
+        : readFileSync(url, "utf8"),
+    );
   for (const [policyDuration, expectedResult] of [
     ["720m", "MATCH: checked fields only"],
     ["24h", "STOP: policy session duration drift"],
@@ -122,6 +126,82 @@ test("daily checks use the declared policy duration, not the app baseline", asyn
     assert.equal(await f.run(undefined, entry), expectedResult);
     assert.equal(f.calls.length, 3);
     assert.ok(f.calls.every((call) => call[1] === "GET"));
+  }
+});
+
+const appDeclaration = (duration) =>
+  `${JSON.stringify({ session_duration: duration }, null, 2)}\n`;
+function declaredApp(raw) {
+  return (env, request) =>
+    auditDeclared(env, request, async (url) =>
+      url.pathname.endsWith("/application.json")
+        ? raw
+        : readFileSync(url, "utf8"),
+    );
+}
+
+test("application declaration replaces only the compared app duration", async () => {
+  const f = fixture();
+  f.app.session_duration = "720m";
+  assert.equal(
+    await f.run(undefined, declaredApp(appDeclaration("12h"))),
+    "MATCH: checked fields only",
+  );
+  assert.equal(f.policy.session_duration, undefined);
+  const drift = fixture();
+  assert.equal(
+    await drift.run(undefined, declaredApp(appDeclaration("12h"))),
+    "STOP: drift or incomplete fields",
+  );
+});
+
+test("app plan distinguishes shortening, already in sync and widening without writes", async () => {
+  for (const [live, desired, result] of [
+    ["24h", "12h", "PLAN: APP_SHORTEN_ONLY"],
+    ["720m", "12h", "PLAN: APP_IN_SYNC"],
+    ["12h", "24h", "STOP: APP_SESSION_WIDENING"],
+    ["inherit", "12h", "STOP: APP_SESSION_UNPROVEN"],
+    ["24h", "preserve", "PLAN: APP_NO_CHANGE"],
+  ]) {
+    const f = fixture();
+    f.env.ACCESS_MODE = "app-plan";
+    f.app.session_duration = live;
+    assert.equal(
+      await f.run(undefined, declaredApp(appDeclaration(desired))),
+      result,
+    );
+    assert.equal(f.calls.length, 3);
+    assert.ok(f.calls.every((call) => call[1] === "GET"));
+  }
+});
+
+test("app plan stops on conflicting observations or a different Google IdP", async () => {
+  for (const divergent of [
+    { session_duration: "12h" },
+    { allowed_idps: [id(4)] },
+  ]) {
+    const f = fixture();
+    f.env.ACCESS_MODE = "app-plan";
+    f.apps[0] = { ...f.app, ...divergent };
+    assert.equal(
+      await f.run(undefined, declaredApp(appDeclaration("12h"))),
+      "STOP: drift or incomplete fields",
+    );
+  }
+});
+
+test("unknown or duplicate application declaration fields fail before API requests", async () => {
+  for (const raw of [
+    appDeclaration("48h"),
+    '{"session_duration":"24h","session_duration":"12h"}',
+    '{"session_duration":"12h","hostname":"elsewhere.example.org"}',
+  ]) {
+    const f = fixture();
+    assert.equal(
+      await f.run(undefined, declaredApp(raw)),
+      "STOP: invalid application declaration",
+    );
+    assert.deepEqual(f.calls, []);
   }
 });
 

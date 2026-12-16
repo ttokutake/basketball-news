@@ -9,3 +9,5 @@
 !policy.json
 !preserve.mjs
 !policy-intent.mjs
+!application-intent.mjs
+!application.json
