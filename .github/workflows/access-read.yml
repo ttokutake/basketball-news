@@ -12,13 +12,13 @@ on:
         default: compare
         options: [compare, scope, app-plan, app-preserve]
       revision:
-      description: Exact reviewed main SHA (required only for app-preserve)
-      type: string
-    reviewed:
-      description: Confirmed dedicated scope, Google IdP test and policy ownership in dashboard
-      type: boolean
-      required: true
-      default: false
+        description: Exact reviewed main SHA (required only for app-preserve)
+        type: string
+      reviewed:
+        description: Confirmed dedicated scope, Google IdP test and policy ownership in dashboard
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: read
 concurrency:
