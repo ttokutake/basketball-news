@@ -80,6 +80,12 @@ API が補助識別子 `uid` を返す場合は、すでに対象ポリシーと
 
 `connection_rules` を返した場合は [公式 GET スキーマ](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/)どおり、任意の `rdp` と、任意のクリップボード許可リスト2方向だけを検証する。省略と空は別の形として扱い、未知のキー・型・項目を受け入れない。公開ログは形状の一致・不明を表す `CONNECTION_RULES_SCHEMA_MATCH` / `CONNECTION_RULES_SCHEMA_UNSUPPORTED` のみ。いずれも `OTHER_CONTROLS` を残して停止し、現行値を既定値やコードの基準値に自動採用しない。一致は項目の形が分かっただけで、更新時の保持は未検証。
 
+### 宣言と日次照合
+
+日次照合と手動の `compare` は、変更プランと同じ [policy.json](policy.json) から再利用ポリシーの期限を読み取る。明示された `24h` / `12h` と異なれば `STOP: policy session duration drift` で失敗する。値を修正する処理はない。`preserve` のままなら、この期限は比較対象に追加しない。
+
+`ACCESS_EXPECTED_JSON` の `session_duration` は **Accessアプリ自体** の期限で、再利用ポリシーの期限とは別。ポリシー期限だけの変更のために Secret を更新しない。承認済みの変更が反映されるまで、または復元後にコードの宣言が戻されるまでは差分になる。書き込み前プランは、この差分が正規の変更かを別途検証する。
+
 ### 本番での同値更新検証（期限や認証条件は変更しない）
 
 `Access policy plan (read only)` の通常起動、PR、定期照合は読み取りのまま。ポリシー期限の短縮は別の手動操作であり、通常の起動に変更を含めない。以下は API が現行値を保存するかを一度だけ検証する別操作。

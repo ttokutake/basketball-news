@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { audit } from "./audit.mjs";
-import { checkRecoverySource, intent, plan, select } from "./plan.mjs";
+import { audit, auditDeclared } from "./audit.mjs";
+import { checkRecoverySource, plan, select } from "./plan.mjs";
+import { intent } from "./policy-intent.mjs";
 import {
   backup,
   fingerprint,
@@ -62,10 +63,10 @@ function fixture() {
   const apps = [app];
   const info = { page: 1, total_pages: 1, count: 1, total_count: 1 };
   const calls = [];
-  async function run(transform = (x) => x) {
+  async function run(transform = (x) => x, entry = audit) {
     if (env.ACCESS_MODE !== "scope")
       env.ACCESS_EXPECTED_JSON = JSON.stringify(expected);
-    return audit(env, async (url, opts) => {
+    return entry(env, async (url, opts) => {
       calls.push([
         url,
         opts.method,
@@ -102,6 +103,44 @@ test("fixed account endpoints, no redirects or writes", async () => {
     ),
   );
 });
+test("daily checks use the declared policy duration, not the app baseline", async () => {
+  const declaration = readFileSync(
+    new URL("./policy.json", import.meta.url),
+    "utf8",
+  ).replace("preserve", "12h");
+  const entry = (env, request) =>
+    auditDeclared(env, request, async () => declaration);
+  for (const [policyDuration, expectedResult] of [
+    ["720m", "MATCH: checked fields only"],
+    ["24h", "STOP: policy session duration drift"],
+    [undefined, "STOP: policy session duration drift"],
+    ["inherit", "STOP: policy session duration drift"],
+  ]) {
+    const f = fixture();
+    f.policy.session_duration = policyDuration;
+    assert.equal(f.app.session_duration, "24h");
+    assert.equal(await f.run(undefined, entry), expectedResult);
+    assert.equal(f.calls.length, 3);
+    assert.ok(f.calls.every((call) => call[1] === "GET"));
+  }
+});
+
+test("preserve keeps current comparison and malformed intent stops before GET", async () => {
+  const f = fixture();
+  assert.equal(
+    await f.run(undefined, auditDeclared),
+    "MATCH: checked fields only",
+  );
+  const other = fixture();
+  assert.equal(
+    await other.run(undefined, (env, request) =>
+      auditDeclared(env, request, async () => "{}"),
+    ),
+    "STOP: invalid policy declaration",
+  );
+  assert.equal(other.calls.length, 0);
+});
+
 test("public path must match exactly", async () => {
   const { run, expected, app } = fixture();
   expected.worker_id = null;
