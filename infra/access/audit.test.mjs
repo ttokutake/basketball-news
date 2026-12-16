@@ -162,7 +162,7 @@ test("app plan distinguishes shortening, already in sync and widening without wr
     ["720m", "12h", "PLAN: APP_IN_SYNC"],
     ["12h", "24h", "STOP: APP_SESSION_WIDENING"],
     ["inherit", "12h", "STOP: APP_SESSION_UNPROVEN"],
-    ["24h", "preserve", "PLAN: APP_NO_CHANGE"],
+    ["24h", "preserve", "PLAN: APP_PAYLOAD_READY"],
   ]) {
     const f = fixture();
     f.env.ACCESS_MODE = "app-plan";
@@ -1854,4 +1854,54 @@ test("application update and restore payloads differ only by session duration", 
       null,
     );
   }
+});
+
+test("app preflight checks both current observations without a new duration", async () => {
+  for (const absent of ["list", "detail", "both"]) {
+    const f = await bound();
+    if (absent === "list") {
+      f.apps[0] = { ...f.app };
+      f.app.domain = f.expected.hostname;
+    }
+    if (absent === "detail") {
+      f.apps[0] = { ...f.app, domain: f.expected.hostname };
+    }
+    f.env.ACCESS_MODE = "app-plan";
+    assert.equal(
+      await f.run(undefined, auditDeclared),
+      "STOP: APP_PAYLOAD_UNPROVEN",
+    );
+    assert.equal(f.calls.length, 3);
+    assert.ok(f.calls.every((call) => call[1] === "GET"));
+  }
+
+  const f = fixture();
+  f.apps[0] = {
+    ...f.app,
+    self_hosted_domains: [f.expected.hostname],
+    destinations: [{ ...f.app.destinations[0], uri: f.expected.hostname }],
+  };
+  f.env.ACCESS_MODE = "app-plan";
+  assert.equal(
+    await f.run(undefined, auditDeclared),
+    "PLAN: APP_PAYLOAD_READY",
+  );
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
+});
+
+test("read-only shape preflight does not change the scheduled comparison", async () => {
+  const f = fixture();
+  f.app.new_field = false;
+  assert.equal(
+    await f.run(undefined, auditDeclared),
+    "MATCH: checked fields only",
+  );
+  f.calls.length = 0;
+  f.env.ACCESS_MODE = "app-plan";
+  assert.equal(
+    await f.run(undefined, auditDeclared),
+    "STOP: APP_PAYLOAD_UNPROVEN",
+  );
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
 });
