@@ -1939,3 +1939,22 @@ test("domainless worker preflight checks remaining fields in both responses", as
   assert.equal(f.calls.length, 3);
   assert.ok(f.calls.every((call) => call[1] === "GET"));
 });
+
+test("scheduled shape reporting reuses the baseline GETs and success verdict", async () => {
+  const f = await bound();
+  const notes = [];
+  const compare = (env, request) =>
+    auditDeclared(env, request, undefined, (shape) => notes.push(shape));
+  assert.equal(await f.run(undefined, compare), "MATCH: checked fields only");
+  assert.deepEqual(notes, [
+    "DETAIL_DOMAIN_ABSENT_LIST_DOMAIN_ABSENT_DETAIL_OK_LIST_OK_REST_SAME",
+  ]);
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
+
+  notes.length = 0;
+  f.calls.length = 0;
+  f.app.domain = "never-print.invalid";
+  assert.equal(await f.run(undefined, compare), "STOP: scope");
+  assert.deepEqual(notes, []);
+});

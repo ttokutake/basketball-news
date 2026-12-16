@@ -176,7 +176,7 @@ export async function audit(
   request = fetch,
   review,
   desiredPolicyDuration = "preserve",
-  { appDuration = "preserve", planApp = false } = {},
+  { appDuration = "preserve", planApp = false, recordAppShape } = {},
 ) {
   let stage = "INPUT";
   const stop = (legacy) =>
@@ -331,6 +331,13 @@ export async function audit(
       if (!payload) return `STOP: APP_PAYLOAD_UNPROVEN_${reasonCode}`;
       return appDuration === "preserve" ? "PLAN: APP_PAYLOAD_READY" : result;
     }
+    if (!initial && recordAppShape) {
+      let shape = "PROJECTABLE";
+      applicationSnapshot(listed, app, e, account, (reason) => {
+        shape = reason;
+      });
+      recordAppShape(shape);
+    }
     if (!initial && review)
       return review(policy, [one(listed.policies), one(app.policies)]);
     return initial
@@ -343,7 +350,12 @@ export async function audit(
 
 // Load the same reviewed, versioned desired policy as the apply plan. Apply
 // preflight separately checks live state so it can plan against a real diff.
-export async function auditDeclared(env, request = fetch, read = readFile) {
+export async function auditDeclared(
+  env,
+  request = fetch,
+  read = readFile,
+  recordAppShape,
+) {
   if (env.ACCESS_MODE === "scope") return audit(env, request);
   let desired;
   let desiredApp;
@@ -367,12 +379,18 @@ export async function auditDeclared(env, request = fetch, read = readFile) {
     request,
     undefined,
     desired,
-    { appDuration: desiredApp, planApp },
+    { appDuration: desiredApp, planApp, recordAppShape },
   );
 }
 
 if (import.meta.main) {
-  const result = await auditDeclared(process.env);
+  const scheduled = process.env.GITHUB_EVENT_NAME === "schedule";
+  const result = await auditDeclared(
+    process.env,
+    fetch,
+    readFile,
+    scheduled ? (shape) => console.log(`APP PREFLIGHT: ${shape}`) : undefined,
+  );
   const ok = ["MATCH:", "SCOPE OK:", "PLAN:"].some((prefix) =>
     result.startsWith(prefix),
   );
