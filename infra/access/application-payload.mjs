@@ -59,7 +59,7 @@ const linkFields = new Set([
 
 // Called only after audit has verified both observations and their single
 // reusable policy. The payload is never logged by the read-only workflow.
-function project(app, expected, account) {
+function project(app, expected, account, reject) {
   const uri = expected.hostname;
   const worker = { type: "worker", worker_id: expected.worker_id };
   const link = app.policies?.[0];
@@ -67,23 +67,26 @@ function project(app, expected, account) {
     expected.worker_id === null ||
     expected.path !== "/" ||
     app.id !== expected.application_id ||
-    (app.uid !== undefined && app.uid !== app.id) ||
     app.name !== expected.app_name ||
     app.type !== "self_hosted" ||
-    app.domain !== uri ||
     (app.self_hosted_domains !== undefined &&
       !equal(app.self_hosted_domains, [uri])) ||
     (!equal(app.destinations, [worker]) &&
       !equal(app.destinations, [{ ...worker, uri }])) ||
     !equal(app.allowed_idps, [expected.google_idp_id]) ||
-    app.auto_redirect_to_identity !== expected.auto_redirect ||
+    app.auto_redirect_to_identity !== expected.auto_redirect
+  )
+    return reject("TARGET");
+  if (app.domain !== uri) return reject("DOMAIN");
+  if (app.uid !== undefined && app.uid !== app.id) return reject("UID");
+  if (
     app.policies?.length !== 1 ||
     link?.id !== expected.policy_id ||
     link.precedence !== expected.precedence ||
     (link.account_id !== undefined && link.account_id !== account) ||
     !Object.keys(link).every((key) => linkFields.has(key))
   )
-    return null;
+    return reject("POLICY_LINK");
 
   const body = {
     type: app.type,
@@ -115,27 +118,49 @@ function project(app, expected, account) {
       body[key] = structuredClone(value);
       continue;
     }
-    return null;
+    return reject("APP_FIELD");
   }
   return body;
 }
 
 // The no-write preflight uses the actual current value, even when no new
 // lifetime is configured. A valid snapshot is not authorization to send it.
-export function applicationSnapshot(listed, app, expected, account) {
-  if (seconds(app.session_duration) === null) return null;
-  const before = project(app, expected, account);
-  return before && equal(before, project(listed, expected, account))
-    ? before
-    : null;
+export function applicationSnapshot(
+  listed,
+  app,
+  expected,
+  account,
+  report = () => {},
+) {
+  function reject(reason) {
+    report(reason);
+    return null;
+  }
+  if (seconds(app.session_duration) === null) return reject("DURATION");
+  const before = project(app, expected, account, (code) =>
+    reject(`DETAIL_${code}`),
+  );
+  if (!before) return null;
+  const inventory = project(listed, expected, account, (code) =>
+    reject(`LIST_${code}`),
+  );
+  if (!inventory) return null;
+  return equal(before, inventory) ? before : reject("LIST_DETAIL_DISAGREE");
 }
 
-export function applicationPayload(desired, listed, app, expected, account) {
+export function applicationPayload(
+  desired,
+  listed,
+  app,
+  expected,
+  account,
+  report,
+) {
   if (
     appDurationPlan(desired, app.session_duration) !== "PLAN: APP_SHORTEN_ONLY"
   )
     return null;
-  const before = applicationSnapshot(listed, app, expected, account);
+  const before = applicationSnapshot(listed, app, expected, account, report);
   if (!before) return null;
   return {
     apply: { ...structuredClone(before), session_duration: desired },
