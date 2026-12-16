@@ -2228,3 +2228,72 @@ test("automatic Worker check and manual plan share the same read-only draft deci
     assert.ok(f.calls.every((call) => call[1] === "GET"));
   }
 });
+
+test("Worker draft omits only validated embedded policy timestamps", async () => {
+  const f = await bound();
+  const link = f.app.policies[0];
+  link.created_at = "2026-12-16T23:20:00.123456789Z";
+  link.updated_at = "2026-12-17T08:20:01+09:00";
+  const draft = workerPreserveDraft(
+    f.app,
+    f.app,
+    f.expected,
+    f.env.ACCESS_ACCOUNT_ID,
+    f.policy,
+  );
+  assert.deepEqual(draft?.policies, [
+    { id: f.policy.id, precedence: f.expected.precedence },
+  ]);
+  for (const invalid of ["2026-02-30T10:00:00Z", "2026-12-16", null]) {
+    link.updated_at = invalid;
+    const notes = [];
+    assert.equal(
+      workerPreserveDraft(
+        f.app,
+        f.app,
+        f.expected,
+        f.env.ACCESS_ACCOUNT_ID,
+        f.policy,
+        (reason) => notes.push(reason),
+      ),
+      null,
+    );
+    assert.match(notes[0], /POLICY_LINK_TIMESTAMP/);
+  }
+});
+
+test("scheduled audit reports link and app issues independently for both GETs", async () => {
+  const f = await bound();
+  f.apps[0] = structuredClone(f.app);
+  Object.assign(f.app.policies[0], {
+    uid: id(9),
+    account_id: "not-this-account",
+    session_duration: "stale-value",
+    connection_rules: { rdp: { bad_shape: "not-for-logs" } },
+    extra_link_key: "should-not-log",
+  });
+  f.app.extra_app_key = "never-print";
+  Object.assign(f.apps[0].policies[0], {
+    policy_resolution_account_id: f.env.ACCESS_ACCOUNT_ID,
+    mfa_config: {},
+  });
+  const notes = [];
+  assert.equal(
+    await f.run(undefined, (env, request) =>
+      auditDeclared(env, request, undefined, (error) => notes.push(error)),
+    ),
+    "MATCH: checked fields only",
+  );
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /^DETAIL_DOMAIN_ABSENT_LIST_DOMAIN_ABSENT_DETAIL_/);
+  assert.match(
+    notes[0],
+    /POLICY_LINK_ACCOUNT.*RDP_SHAPE.*UNKNOWN_FIELD.*DURATION_REFERENCE_MISSING.*UID.*APP_FIELD_LIST_POLICY_LINK_EXTRA_CONTROLS_POLICY_LINK_RESOLUTION_ACCOUNT_SAME_REST_UNPROVEN$/,
+  );
+  assert.doesNotMatch(
+    notes[0],
+    /stale-value|not-this-account|extra_link_key|never-print|bad_shape/,
+  );
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
+});
