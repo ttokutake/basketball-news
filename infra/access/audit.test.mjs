@@ -1796,13 +1796,13 @@ test("app plan preserves the Worker binding and refuses unreviewed fields", asyn
       (app) => {
         app.unknown_new_setting = false;
       },
-      "STOP: APP_PAYLOAD_UNPROVEN",
+      "STOP: APP_PAYLOAD_UNPROVEN_DETAIL_APP_FIELD",
     ],
     [
       (app) => {
         app.policies[0].account_id = "b".repeat(32);
       },
-      "STOP: APP_PAYLOAD_UNPROVEN",
+      "STOP: APP_PAYLOAD_UNPROVEN_DETAIL_POLICY_LINK",
     ],
   ]) {
     const f = fixture();
@@ -1869,7 +1869,9 @@ test("app preflight checks both current observations without a new duration", as
     f.env.ACCESS_MODE = "app-plan";
     assert.equal(
       await f.run(undefined, auditDeclared),
-      "STOP: APP_PAYLOAD_UNPROVEN",
+      absent === "list"
+        ? "STOP: APP_PAYLOAD_UNPROVEN_LIST_DOMAIN"
+        : "STOP: APP_PAYLOAD_UNPROVEN_DETAIL_DOMAIN",
     );
     assert.equal(f.calls.length, 3);
     assert.ok(f.calls.every((call) => call[1] === "GET"));
@@ -1901,7 +1903,20 @@ test("read-only shape preflight does not change the scheduled comparison", async
   f.env.ACCESS_MODE = "app-plan";
   assert.equal(
     await f.run(undefined, auditDeclared),
-    "STOP: APP_PAYLOAD_UNPROVEN",
+    "STOP: APP_PAYLOAD_UNPROVEN_DETAIL_APP_FIELD",
   );
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
+});
+
+test("app preflight detects list and detail disagreement without reporting values", async () => {
+  const f = fixture();
+  f.env.ACCESS_MODE = "app-plan";
+  f.app.allow_iframe = false;
+  f.apps[0] = { ...f.app, allow_iframe: true };
+  assert.equal(
+    await f.run(undefined, auditDeclared),
+    "STOP: APP_PAYLOAD_UNPROVEN_LIST_DETAIL_DISAGREE",
+  );
+  assert.equal(f.calls.length, 3);
   assert.ok(f.calls.every((call) => call[1] === "GET"));
 });
