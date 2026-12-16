@@ -58,6 +58,59 @@ const linkFields = new Set([
   "purpose_justification_required",
 ]);
 
+// The embedded policy is a read projection. Only known transport metadata
+// can be dropped; unknown authorization settings cannot be treated as noise.
+function readTimestamp(value) {
+  if (typeof value !== "string") return false;
+  const parts =
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(
+      value,
+    );
+  if (!parts) return false;
+  const local = new Date(`${parts[1]}Z`);
+  return (
+    Number.isFinite(local.valueOf()) &&
+    local.toISOString().slice(0, 19) === parts[1]
+  );
+}
+
+function workerLinkIssues(link, policy, account) {
+  const issues = new Set();
+  for (const key of Object.keys(link).sort()) {
+    if (linkFields.has(key)) continue;
+    if (key === "created_at" || key === "updated_at") {
+      if (!readTimestamp(link[key])) issues.add("POLICY_LINK_TIMESTAMP");
+    } else if (key === "uid") {
+      if (link.uid !== link.id) issues.add("POLICY_LINK_UID");
+    } else if (key === "session_duration" || key === "connection_rules") {
+      const label = key === "session_duration" ? "DURATION" : "RDP";
+      if (key === "connection_rules" && !documentedConnectionRules(link[key])) {
+        issues.add("POLICY_LINK_RDP_SHAPE");
+      } else if (!Object.hasOwn(policy, key)) {
+        issues.add(`POLICY_LINK_${label}_REFERENCE_MISSING`);
+      } else if (!equal(link[key], policy[key])) {
+        issues.add(`POLICY_LINK_${label}_DIFFERENT`);
+      }
+    } else if (key === "policy_resolution_account_id") {
+      let relation = "OTHER";
+      if (link[key] === account) relation = "SAME";
+      if (link[key] === null || link[key] === "") relation = "EMPTY";
+      issues.add(`POLICY_LINK_RESOLUTION_ACCOUNT_${relation}`);
+    } else if (
+      [
+        "approval_groups",
+        "mfa_config",
+        "purpose_justification_prompt",
+      ].includes(key)
+    ) {
+      issues.add("POLICY_LINK_EXTRA_CONTROLS");
+    } else {
+      issues.add("POLICY_LINK_UNKNOWN_FIELD");
+    }
+  }
+  return issues;
+}
+
 // Called only after audit has verified both observations and their single
 // reusable policy. The payload is never logged by the read-only workflow.
 function project(app, expected, account, reject, workerPolicy) {
@@ -82,21 +135,20 @@ function project(app, expected, account, reject, workerPolicy) {
   if (
     app.policies?.length !== 1 ||
     link?.id !== expected.policy_id ||
-    link.precedence !== expected.precedence ||
-    (link.account_id !== undefined && link.account_id !== account) ||
-    !Object.keys(link).every(
-      (key) =>
-        linkFields.has(key) ||
-        (workerPolicy &&
-          ((key === "uid" && link.uid === link.id) ||
-            ((key === "session_duration" ||
-              (key === "connection_rules" &&
-                documentedConnectionRules(link[key]))) &&
-              Object.hasOwn(workerPolicy, key) &&
-              equal(link[key], workerPolicy[key])))),
-    )
+    link.precedence !== expected.precedence
   )
     return reject("POLICY_LINK");
+  const issues = [];
+  if (link.account_id !== undefined && link.account_id !== account)
+    issues.push("POLICY_LINK_ACCOUNT");
+  if (workerPolicy) {
+    issues.push(...workerLinkIssues(link, workerPolicy, account));
+  } else if (
+    issues.length ||
+    !Object.keys(link).every((key) => linkFields.has(key))
+  ) {
+    return reject("POLICY_LINK");
+  }
 
   const body = {
     type: app.type,
@@ -127,9 +179,9 @@ function project(app, expected, account, reject, workerPolicy) {
       body[key] = structuredClone(value);
       continue;
     }
-    return reject("APP_FIELD");
+    if (!issues.includes("APP_FIELD")) issues.push("APP_FIELD");
   }
-  return body;
+  return issues.length ? reject(issues.join("_")) : body;
 }
 
 // Domain and Worker identity are independent in the read API. Classify
