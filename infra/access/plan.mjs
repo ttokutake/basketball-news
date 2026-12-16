@@ -208,7 +208,19 @@ function compare(policy, bindings, current, proposed, account) {
   return next === live ? "PLAN: PIN_ONLY" : "PLAN: SHORTEN_ONLY";
 }
 
-export async function plan(env, base, proposed, request = fetch) {
+// Policy operations must see the app duration the same way as daily audit,
+// but intentionally do not require the proposed policy duration to be live.
+export function auditForPolicy(env, request, review, appDuration) {
+  return audit(env, request, review, "preserve", { appDuration });
+}
+
+export async function plan(
+  env,
+  base,
+  proposed,
+  request = fetch,
+  appDuration = "preserve",
+) {
   try {
     const current = intent(base);
     check(
@@ -216,8 +228,12 @@ export async function plan(env, base, proposed, request = fetch) {
         env.ACCESS_MODE === "compare" &&
         verified(env, JSON.parse(env.ACCESS_EXPECTED_JSON)),
     );
-    return await audit(env, request, (policy, bindings) =>
-      compare(policy, bindings, current, proposed, env.ACCESS_ACCOUNT_ID),
+    return await auditForPolicy(
+      env,
+      request,
+      (policy, bindings) =>
+        compare(policy, bindings, current, proposed, env.ACCESS_ACCOUNT_ID),
+      appDuration,
     );
   } catch {
     return "STOP: PLAN_INPUT";
@@ -251,7 +267,14 @@ async function denyUnauthenticated(host, request = fetch) {
   }
 }
 
-async function checkedSnapshot(env, event, base, post, request = fetch) {
+async function checkedSnapshot(
+  env,
+  event,
+  base,
+  post,
+  appDuration,
+  request = fetch,
+) {
   const operation = preserveIntent(env, event);
   const duration = intent(base);
   const shortening =
@@ -271,17 +294,27 @@ async function checkedSnapshot(env, event, base, post, request = fetch) {
   );
   let proof;
   let planned;
-  await audit(env, request, (policy, bindings) => {
-    guard(
-      !bindings.some(
-        (binding) => Object.hasOwn(binding, "uid") && binding.uid !== policy.id,
-      ),
-    );
-    proof = fingerprint(operation.scope, policy);
-    if (shortening && !post && operation.mode !== "restore-approved-shortening")
-      planned = shorteningFingerprint(operation.scope, policy, duration);
-    return "MATCH: read fingerprint only";
-  });
+  await auditForPolicy(
+    env,
+    request,
+    (policy, bindings) => {
+      guard(
+        !bindings.some(
+          (binding) =>
+            Object.hasOwn(binding, "uid") && binding.uid !== policy.id,
+        ),
+      );
+      proof = fingerprint(operation.scope, policy);
+      if (
+        shortening &&
+        !post &&
+        operation.mode !== "restore-approved-shortening"
+      )
+        planned = shorteningFingerprint(operation.scope, policy, duration);
+      return "MATCH: read fingerprint only";
+    },
+    appDuration,
+  );
   guard(
     proof &&
       (!shortening ||
@@ -344,7 +377,7 @@ export async function checkRecoverySource(env, op, request = fetch) {
   );
 }
 
-async function preserveCli(command, env, event, base) {
+async function preserveCli(command, env, event, base, appDuration) {
   const duration = intent(base);
   const confirmMain = async () => {
     guard((await select(env, event, base)) === duration);
@@ -368,6 +401,7 @@ async function preserveCli(command, env, event, base) {
       event,
       base,
       command === "--preserve-post",
+      appDuration,
     );
     if (command === "--preserve-post") {
       guard(apply && proof.stable === env.STABLE_EXPECTED);
@@ -471,11 +505,11 @@ if (import.meta.main) {
   try {
     const env = process.env;
     const base = readFileSync(policyPath, "utf8");
+    const appDuration = appIntent(
+      readFileSync(new URL("./application.json", import.meta.url), "utf8"),
+    );
     if (process.argv[2] === "--check") {
       intent(base);
-      appIntent(
-        readFileSync(new URL("./application.json", import.meta.url), "utf8"),
-      );
     } else if (
       [
         "--preserve-preflight",
@@ -491,9 +525,10 @@ if (import.meta.main) {
         env,
         JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")),
         base,
+        appDuration,
       );
     } else if (process.argv[2] === "--plan") {
-      const result = await plan(env, base, env.PROPOSAL);
+      const result = await plan(env, base, env.PROPOSAL, fetch, appDuration);
       console.log(result);
       if (!result.startsWith("PLAN:")) process.exitCode = 1;
     } else {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { audit, auditDeclared } from "./audit.mjs";
-import { checkRecoverySource, plan, select } from "./plan.mjs";
+import { auditForPolicy, checkRecoverySource, plan, select } from "./plan.mjs";
 import { intent } from "./policy-intent.mjs";
 import {
   backup,
@@ -945,6 +945,7 @@ async function preview(
   edit = () => {},
   proposal = "24h",
   current = "preserve",
+  appDuration = "preserve",
 ) {
   const f = await bound();
   f.policy.session_duration = "720h";
@@ -971,6 +972,7 @@ async function preview(
         }),
       };
     },
+    appDuration,
   );
   assert.ok(methods.every((m) => m === "GET"));
   assert.ok(
@@ -980,6 +982,55 @@ async function preview(
   if (result.startsWith("PLAN:")) assert.equal(methods.length, 3);
   return result;
 }
+
+test("daily audit, reusable policy plan and snapshot use the same explicit app duration", async () => {
+  const aligned = (f) => {
+    f.app.session_duration = "720m";
+    f.apps[0] = { ...f.app, session_duration: "12h" };
+  };
+  const unexpected = (f) => {
+    aligned(f);
+    f.apps[0].session_duration = "24h";
+  };
+  for (const [appState, passes] of [
+    [aligned, true],
+    [unexpected, false],
+    [() => {}, false],
+  ]) {
+    const make = () => {
+      const f = fixture();
+      f.apps[0] = structuredClone(f.app);
+      appState(f);
+      assert.equal(f.expected.session_duration, "24h");
+      return f;
+    };
+    const drift = "STOP: drift or incomplete fields";
+    assert.equal(
+      await make().run(undefined, declaredApp(appDeclaration("12h"))),
+      passes ? "MATCH: checked fields only" : drift,
+    );
+    assert.equal(
+      await preview(appState, "24h", "preserve", "12h"),
+      passes ? "PLAN: SHORTEN_ONLY" : drift,
+    );
+    let read = false;
+    assert.equal(
+      await make().run(undefined, (env, request) =>
+        auditForPolicy(
+          env,
+          request,
+          () => {
+            read = true;
+            return "MATCH: snapshot";
+          },
+          "12h",
+        ),
+      ),
+      passes ? "MATCH: snapshot" : drift,
+    );
+    assert.equal(read, passes);
+  }
+});
 
 test("no implicit adoption; plan shortens policy only, never application or grant", async () => {
   assert.equal(await preview(undefined, "preserve"), "PLAN: NO_CHANGE");
