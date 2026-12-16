@@ -1869,9 +1869,7 @@ test("app preflight checks both current observations without a new duration", as
     f.env.ACCESS_MODE = "app-plan";
     assert.equal(
       await f.run(undefined, auditDeclared),
-      absent === "list"
-        ? "STOP: APP_PAYLOAD_UNPROVEN_LIST_DOMAIN"
-        : "STOP: APP_PAYLOAD_UNPROVEN_DETAIL_DOMAIN",
+      `STOP: APP_PAYLOAD_UNPROVEN_DETAIL_DOMAIN_${absent === "list" ? "EXACT" : "ABSENT"}_LIST_DOMAIN_${absent === "detail" ? "EXACT" : "ABSENT"}_DETAIL_OK_LIST_OK_REST_SAME`,
     );
     assert.equal(f.calls.length, 3);
     assert.ok(f.calls.every((call) => call[1] === "GET"));
@@ -1919,4 +1917,44 @@ test("app preflight detects list and detail disagreement without reporting value
   );
   assert.equal(f.calls.length, 3);
   assert.ok(f.calls.every((call) => call[1] === "GET"));
+});
+
+test("domainless worker preflight checks remaining fields in both responses", async () => {
+  const f = await bound();
+  f.apps[0] = { ...f.app, new_field: "never-print" };
+  f.env.ACCESS_MODE = "app-plan";
+  assert.equal(
+    await f.run(undefined, auditDeclared),
+    "STOP: APP_PAYLOAD_UNPROVEN_DETAIL_DOMAIN_ABSENT_LIST_DOMAIN_ABSENT_DETAIL_OK_LIST_APP_FIELD_REST_UNPROVEN",
+  );
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
+
+  f.calls.length = 0;
+  f.apps[0] = { ...f.app, allow_iframe: true };
+  assert.equal(
+    await f.run(undefined, auditDeclared),
+    "STOP: APP_PAYLOAD_UNPROVEN_DETAIL_DOMAIN_ABSENT_LIST_DOMAIN_ABSENT_DETAIL_OK_LIST_OK_REST_DIFFERENT",
+  );
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
+});
+
+test("scheduled shape reporting reuses the baseline GETs and success verdict", async () => {
+  const f = await bound();
+  const notes = [];
+  const compare = (env, request) =>
+    auditDeclared(env, request, undefined, (shape) => notes.push(shape));
+  assert.equal(await f.run(undefined, compare), "MATCH: checked fields only");
+  assert.deepEqual(notes, [
+    "DETAIL_DOMAIN_ABSENT_LIST_DOMAIN_ABSENT_DETAIL_OK_LIST_OK_REST_SAME",
+  ]);
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
+
+  notes.length = 0;
+  f.calls.length = 0;
+  f.app.domain = "never-print.invalid";
+  assert.equal(await f.run(undefined, compare), "STOP: scope");
+  assert.deepEqual(notes, []);
 });

@@ -77,7 +77,6 @@ function project(app, expected, account, reject) {
     app.auto_redirect_to_identity !== expected.auto_redirect
   )
     return reject("TARGET");
-  if (app.domain !== uri) return reject("DOMAIN");
   if (app.uid !== undefined && app.uid !== app.id) return reject("UID");
   if (
     app.policies?.length !== 1 ||
@@ -91,7 +90,6 @@ function project(app, expected, account, reject) {
   const body = {
     type: app.type,
     name: app.name,
-    domain: app.domain,
     destinations: [worker],
     allowed_idps: [expected.google_idp_id],
     auto_redirect_to_identity: app.auto_redirect_to_identity,
@@ -123,6 +121,15 @@ function project(app, expected, account, reject) {
   return body;
 }
 
+// Domain and Worker identity are independent in the read API. Classify
+// discrepancies without logging a value or trying to invent a PUT domain.
+function domainShape(app, hostname) {
+  if (!Object.hasOwn(app, "domain")) return "ABSENT";
+  const { domain } = app;
+  if (domain === hostname) return "EXACT";
+  return "OTHER";
+}
+
 // The no-write preflight uses the actual current value, even when no new
 // lifetime is configured. A valid snapshot is not authorization to send it.
 export function applicationSnapshot(
@@ -137,15 +144,34 @@ export function applicationSnapshot(
     return null;
   }
   if (seconds(app.session_duration) === null) return reject("DURATION");
-  const before = project(app, expected, account, (code) =>
-    reject(`DETAIL_${code}`),
-  );
-  if (!before) return null;
-  const inventory = project(listed, expected, account, (code) =>
-    reject(`LIST_${code}`),
-  );
-  if (!inventory) return null;
-  return equal(before, inventory) ? before : reject("LIST_DETAIL_DISAGREE");
+  let detailShape = "OK";
+  let listShape = "OK";
+  const before = project(app, expected, account, (code) => {
+    detailShape = code;
+    return null;
+  });
+  const inventory = project(listed, expected, account, (code) => {
+    listShape = code;
+    return null;
+  });
+  const detailDomain = domainShape(app, expected.hostname);
+  const listDomain = domainShape(listed, expected.hostname);
+  if (detailDomain !== "EXACT" || listDomain !== "EXACT") {
+    const agreement =
+      before && inventory
+        ? equal(before, inventory)
+          ? "SAME"
+          : "DIFFERENT"
+        : "UNPROVEN";
+    return reject(
+      `DETAIL_DOMAIN_${detailDomain}_LIST_DOMAIN_${listDomain}_DETAIL_${detailShape}_LIST_${listShape}_REST_${agreement}`,
+    );
+  }
+  if (!before) return reject(`DETAIL_${detailShape}`);
+  if (!inventory) return reject(`LIST_${listShape}`);
+  return equal(before, inventory)
+    ? { ...before, domain: app.domain }
+    : reject("LIST_DETAIL_DISAGREE");
 }
 
 export function applicationPayload(
