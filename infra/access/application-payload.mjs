@@ -1,0 +1,134 @@
+import { isDeepStrictEqual as equal } from "node:util";
+import { appDurationPlan } from "./application-intent.mjs";
+
+// Only documented self-hosted request fields with a scalar/array shape we
+// can preserve. Do not guess whether an unknown response field is writable.
+const booleans = new Set([
+  "allow_authenticate_via_warp",
+  "allow_iframe",
+  "app_launcher_visible",
+  "eager_redirect_cookie_setting",
+  "enable_binding_cookie",
+  "http_only_cookie_attribute",
+  "options_preflight_bypass",
+  "path_cookie_attribute",
+  "service_auth_401_redirect",
+  "skip_interstitial",
+  "use_clientless_isolation_app_launcher_url",
+]);
+const strings = new Set([
+  "custom_deny_message",
+  "custom_deny_url",
+  "custom_non_identity_deny_url",
+  "logo_url",
+  "read_service_tokens_from_header",
+  "same_site_cookie_attribute",
+]);
+const core = new Set([
+  "id",
+  "uid",
+  "aud",
+  "created_at",
+  "updated_at",
+  "type",
+  "name",
+  "domain",
+  "self_hosted_domains",
+  "destinations",
+  "allowed_idps",
+  "auto_redirect_to_identity",
+  "policies",
+  "session_duration",
+]);
+const linkFields = new Set([
+  "id",
+  "precedence",
+  "account_id",
+  "decision",
+  "name",
+  "include",
+  "require",
+  "exclude",
+  "reusable",
+  "app_count",
+  "isolation_required",
+  "approval_required",
+  "purpose_justification_required",
+]);
+
+// Called only after audit has verified both observations and their single
+// reusable policy. The payload is never logged by the read-only workflow.
+function project(app, expected, account) {
+  const uri = expected.hostname;
+  const worker = { type: "worker", worker_id: expected.worker_id };
+  const link = app.policies?.[0];
+  if (
+    expected.worker_id === null ||
+    expected.path !== "/" ||
+    app.id !== expected.application_id ||
+    (app.uid !== undefined && app.uid !== app.id) ||
+    app.name !== expected.app_name ||
+    app.type !== "self_hosted" ||
+    app.domain !== uri ||
+    (app.self_hosted_domains !== undefined &&
+      !equal(app.self_hosted_domains, [uri])) ||
+    (!equal(app.destinations, [worker]) &&
+      !equal(app.destinations, [{ ...worker, uri }])) ||
+    !equal(app.allowed_idps, [expected.google_idp_id]) ||
+    app.auto_redirect_to_identity !== expected.auto_redirect ||
+    app.policies?.length !== 1 ||
+    link?.id !== expected.policy_id ||
+    link.precedence !== expected.precedence ||
+    (link.account_id !== undefined && link.account_id !== account) ||
+    !Object.keys(link).every((key) => linkFields.has(key))
+  )
+    return null;
+
+  const body = {
+    type: app.type,
+    name: app.name,
+    domain: app.domain,
+    destinations: [worker],
+    allowed_idps: [expected.google_idp_id],
+    auto_redirect_to_identity: app.auto_redirect_to_identity,
+    policies: [
+      {
+        id: link.id,
+        precedence: link.precedence,
+        ...(link.account_id === undefined
+          ? {}
+          : { account_id: link.account_id }),
+      },
+    ],
+    session_duration: app.session_duration,
+  };
+  for (const [key, value] of Object.entries(app)) {
+    if (core.has(key)) continue;
+    if (
+      (booleans.has(key) && typeof value === "boolean") ||
+      (strings.has(key) && typeof value === "string") ||
+      ((key === "custom_pages" || key === "tags") &&
+        Array.isArray(value) &&
+        value.every((page) => typeof page === "string"))
+    ) {
+      body[key] = structuredClone(value);
+      continue;
+    }
+    return null;
+  }
+  return body;
+}
+
+export function applicationPayload(desired, listed, app, expected, account) {
+  if (
+    appDurationPlan(desired, app.session_duration) !== "PLAN: APP_SHORTEN_ONLY"
+  )
+    return null;
+  const before = project(app, expected, account);
+  if (!before || !equal(before, project(listed, expected, account)))
+    return null;
+  return {
+    apply: { ...structuredClone(before), session_duration: desired },
+    restore: before,
+  };
+}
