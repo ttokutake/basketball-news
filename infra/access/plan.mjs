@@ -7,6 +7,7 @@ import {
 import { join } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { audit } from "./audit.mjs";
+import { declaredHours, intent, seconds } from "./policy-intent.mjs";
 import {
   documentedConnectionRules,
   fingerprint,
@@ -25,32 +26,8 @@ const policyPath = "infra/access/policy.json";
 const repo = "ttokutake/basketball-news";
 const repoId = 1488747351;
 const owner = 8026028;
-const allowed = new Map([
-  ["preserve", null],
-  ["24h", 24],
-  ["12h", 12],
-]);
-
 function check(condition) {
   if (!condition) throw new Error();
-}
-
-// The public declaration cannot select a different account, app, worker, IdP
-// or policy. Reject duplicate keys, invisible overrides and unrecognised fields.
-export function intent(raw) {
-  check(typeof raw === "string" && raw.length < 512);
-  const duration = JSON.parse(raw).session_duration;
-  check(allowed.has(duration));
-  const model = {
-    policy: "reviewed-single-worker",
-    decision: "allow",
-    include: "owner-only",
-    require: "reviewed-google-idp",
-    exclude: [],
-    session_duration: duration,
-  };
-  check(raw.replaceAll("\r\n", "\n") === `${JSON.stringify(model, null, 2)}\n`);
-  return duration;
 }
 
 export async function select(env, event, base, request = fetch) {
@@ -125,19 +102,6 @@ export async function select(env, event, base, request = fetch) {
   );
   const proposed = intent(bytes.toString("utf8"));
   return proposed === current ? "skip" : proposed;
-}
-
-// Only support an explicit policy lifetime, not application inheritance. Reject
-// unfamiliar units/formats rather than guessing how to shorten a session.
-function seconds(value) {
-  if (typeof value !== "string") return null;
-  const match = /^(?:(\d{1,3})h)?(?:(\d{1,5})m)?(?:(\d{1,7})s)?$/.exec(value);
-  if (!match) return null;
-  const n =
-    Number(match[1] || 0) * 3600 +
-    Number(match[2] || 0) * 60 +
-    Number(match[3] || 0);
-  return n > 0 && n <= 744 * 3600 ? n : null;
 }
 
 const known = new Set([
@@ -234,11 +198,11 @@ function compare(policy, bindings, current, proposed, account) {
   )
     issues.push("BINDING_MISMATCH");
   if (issues.length) return `STOP: ${issues.join(" ")}`;
-  if (current !== "preserve" && live !== allowed.get(current) * 3600)
+  if (current !== "preserve" && live !== declaredHours(current) * 3600)
     return "STOP: BASE_DRIFT";
   if (proposed === current) return "PLAN: NO_CHANGE";
   if (proposed === "preserve") return "STOP: REMOVE_CONTROL";
-  const next = allowed.get(proposed) * 3600;
+  const next = declaredHours(proposed) * 3600;
   if (next > live) return "STOP: WIDENING";
   return next === live ? "PLAN: PIN_ONLY" : "PLAN: SHORTEN_ONLY";
 }
@@ -247,7 +211,7 @@ export async function plan(env, base, proposed, request = fetch) {
   try {
     const current = intent(base);
     check(
-      allowed.has(proposed) &&
+      declaredHours(proposed) !== undefined &&
         env.ACCESS_MODE === "compare" &&
         verified(env, JSON.parse(env.ACCESS_EXPECTED_JSON)),
     );

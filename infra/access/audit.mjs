@@ -1,5 +1,7 @@
+import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual as equal } from "node:util";
 import template from "./expected.example.json" with { type: "json" };
+import { intent, seconds } from "./policy-intent.mjs";
 import { verified } from "./worker.mjs";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -162,7 +164,12 @@ function mismatch(app, policy, e, email, env) {
   return null;
 }
 
-export async function audit(env, request = fetch, review) {
+export async function audit(
+  env,
+  request = fetch,
+  review,
+  desiredPolicyDuration = "preserve",
+) {
   let stage = "INPUT";
   const stop = (legacy) =>
     env?.ACCESS_MODE === "scope" ? `STOP: ${stage}` : legacy;
@@ -280,6 +287,13 @@ export async function audit(env, request = fetch, review) {
       stage = reason;
       return stop("STOP: drift or incomplete fields");
     }
+    if (
+      !initial &&
+      desiredPolicyDuration !== "preserve" &&
+      (seconds(desiredPolicyDuration) === null ||
+        seconds(policy.session_duration) !== seconds(desiredPolicyDuration))
+    )
+      return "STOP: policy session duration drift";
     if (!initial && review)
       return review(policy, [one(listed.policies), one(app.policies)]);
     return initial
@@ -290,8 +304,23 @@ export async function audit(env, request = fetch, review) {
   }
 }
 
+// Load the same reviewed, versioned desired policy as the apply plan. Apply
+// preflight separately checks live state so it can plan against a real diff.
+export async function auditDeclared(env, request = fetch, read = readFile) {
+  if (env.ACCESS_MODE === "scope") return audit(env, request);
+  let desired;
+  try {
+    desired = intent(
+      await read(new URL("./policy.json", import.meta.url), "utf8"),
+    );
+  } catch {
+    return "STOP: invalid policy declaration";
+  }
+  return audit(env, request, undefined, desired);
+}
+
 if (import.meta.main) {
-  const result = await audit(process.env);
+  const result = await auditDeclared(process.env);
   const ok = result.startsWith("MATCH:") || result.startsWith("SCOPE OK:");
   console.log(result);
   process.exitCode = ok ? 0 : 1;
