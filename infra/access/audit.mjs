@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual as equal } from "node:util";
 import { appDurationPlan, appIntent } from "./application-intent.mjs";
+import { applicationPayload } from "./application-payload.mjs";
 import template from "./expected.example.json" with { type: "json" };
 import { intent, seconds } from "./policy-intent.mjs";
 import { verified } from "./worker.mjs";
@@ -311,8 +312,15 @@ export async function audit(
         seconds(policy.session_duration) !== seconds(desiredPolicyDuration))
     )
       return "STOP: policy session duration drift";
-    if (!initial && planApp)
-      return appDurationPlan(appDuration, app.session_duration);
+    if (!initial && planApp) {
+      const result = appDurationPlan(appDuration, app.session_duration);
+      if (
+        result === "PLAN: APP_SHORTEN_ONLY" &&
+        !applicationPayload(appDuration, listed, app, e, account)
+      )
+        return "STOP: APP_PAYLOAD_UNPROVEN";
+      return result;
+    }
     if (!initial && review)
       return review(policy, [one(listed.policies), one(app.policies)]);
     return initial

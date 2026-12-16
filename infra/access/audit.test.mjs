@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { applicationPayload } from "./application-payload.mjs";
 import { audit, auditDeclared } from "./audit.mjs";
 import { auditForPolicy, checkRecoverySource, plan, select } from "./plan.mjs";
 import { intent } from "./policy-intent.mjs";
@@ -1775,4 +1776,82 @@ test("recovery provenance rejects a foreign run, fork, SHA, workflow and artifac
     { a: { ...artifact, size_in_bytes: 999999 } },
   ])
     await assert.rejects(check(fake));
+});
+
+test("app plan preserves the Worker binding and refuses unreviewed fields", async () => {
+  for (const [change, expected] of [
+    [
+      (app) => {
+        app.destinations[0].uri = app.domain;
+      },
+      "PLAN: APP_SHORTEN_ONLY",
+    ],
+    [
+      (app) => {
+        app.allow_iframe = false;
+      },
+      "PLAN: APP_SHORTEN_ONLY",
+    ],
+    [
+      (app) => {
+        app.unknown_new_setting = false;
+      },
+      "STOP: APP_PAYLOAD_UNPROVEN",
+    ],
+    [
+      (app) => {
+        app.policies[0].account_id = "b".repeat(32);
+      },
+      "STOP: APP_PAYLOAD_UNPROVEN",
+    ],
+  ]) {
+    const f = fixture();
+    f.env.ACCESS_MODE = "app-plan";
+    change(f.app);
+    assert.equal(
+      await f.run(undefined, declaredApp(appDeclaration("12h"))),
+      expected,
+    );
+    assert.ok(f.calls.every((call) => call[1] === "GET"));
+  }
+});
+
+test("application update and restore payloads differ only by session duration", () => {
+  for (const includeUri of [false, true]) {
+    const f = fixture();
+    if (includeUri) f.app.destinations[0].uri = f.app.domain;
+    f.app.allow_iframe = false;
+    const result = applicationPayload(
+      "12h",
+      f.app,
+      f.app,
+      f.expected,
+      f.env.ACCESS_ACCOUNT_ID,
+    );
+    assert.deepEqual(result?.restore, {
+      type: "self_hosted",
+      name: f.app.name,
+      domain: f.app.domain,
+      destinations: [{ type: "worker", worker_id: f.expected.worker_id }],
+      allowed_idps: f.app.allowed_idps,
+      auto_redirect_to_identity: f.app.auto_redirect_to_identity,
+      policies: f.app.policies,
+      session_duration: "24h",
+      allow_iframe: false,
+    });
+    assert.deepEqual(result?.apply, {
+      ...result.restore,
+      session_duration: "12h",
+    });
+    assert.equal(
+      applicationPayload(
+        "12h",
+        f.app,
+        { ...f.app, allow_iframe: true },
+        f.expected,
+        f.env.ACCESS_ACCOUNT_ID,
+      ),
+      null,
+    );
+  }
 });
