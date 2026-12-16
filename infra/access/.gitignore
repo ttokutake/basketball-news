@@ -11,3 +11,5 @@
 !policy-intent.mjs
 !application-intent.mjs
 !application.json
+!application-payload.mjs
+!application-preserve.mjs
