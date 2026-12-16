@@ -4,6 +4,7 @@ import { appDurationPlan, appIntent } from "./application-intent.mjs";
 import {
   applicationPayload,
   applicationSnapshot,
+  workerPreserveDraft,
 } from "./application-payload.mjs";
 import template from "./expected.example.json" with { type: "json" };
 import { intent, seconds } from "./policy-intent.mjs";
@@ -176,7 +177,12 @@ export async function audit(
   request = fetch,
   review,
   desiredPolicyDuration = "preserve",
-  { appDuration = "preserve", planApp = false, recordAppShape } = {},
+  {
+    appDuration = "preserve",
+    planApp = false,
+    recordAppShape,
+    recordAppPreserve,
+  } = {},
 ) {
   let stage = "INPUT";
   const stop = (legacy) =>
@@ -328,6 +334,20 @@ export async function audit(
         result === "PLAN: APP_SHORTEN_ONLY"
           ? applicationPayload(appDuration, listed, app, e, account, report)
           : applicationSnapshot(listed, app, e, account, report);
+      const workerDraft =
+        !payload && appDuration === "preserve"
+          ? workerPreserveDraft(listed, app, e, account, policy)
+          : null;
+      if (workerDraft) {
+        recordAppPreserve?.({
+          account,
+          app,
+          policy,
+          payload: workerDraft,
+          expected: e,
+        });
+        return "PLAN: APP_WORKER_PRESERVE_DRAFT_ONLY";
+      }
       if (!payload) return `STOP: APP_PAYLOAD_UNPROVEN_${reasonCode}`;
       return appDuration === "preserve" ? "PLAN: APP_PAYLOAD_READY" : result;
     }
@@ -355,6 +375,7 @@ export async function auditDeclared(
   request = fetch,
   read = readFile,
   recordAppShape,
+  recordAppPreserve,
 ) {
   if (env.ACCESS_MODE === "scope") return audit(env, request);
   let desired;
@@ -379,7 +400,7 @@ export async function auditDeclared(
     request,
     undefined,
     desired,
-    { appDuration: desiredApp, planApp, recordAppShape },
+    { appDuration: desiredApp, planApp, recordAppShape, recordAppPreserve },
   );
 }
 
