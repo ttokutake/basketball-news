@@ -161,7 +161,7 @@ const oneRule = (value, key, field, pattern) =>
   typeof value[0][key][field] === "string" &&
   pattern.test(value[0][key][field]);
 
-function inspect(scope, policy) {
+function inspect(scope, policy, includes) {
   checked(
     record(policy) &&
       Object.keys(policy).every((k) => known.has(k)) &&
@@ -172,12 +172,24 @@ function inspect(scope, policy) {
       typeof policy.name === "string" &&
       /^\S.{0,254}$/.test(policy.name) &&
       policy.decision === "allow" &&
-      oneRule(
-        policy.include,
-        "email",
-        "email",
-        /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/,
-      ) &&
+      (includes
+        ? equal(includes, policy.include) &&
+          includes.length >= 1 &&
+          includes.length <= 8 &&
+          includes.every((rule) =>
+            oneRule(
+              [rule],
+              "email",
+              "email",
+              /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/,
+            ),
+          )
+        : oneRule(
+            policy.include,
+            "email",
+            "email",
+            /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/,
+          )) &&
       oneRule(policy.require, "login_method", "id", uuid) &&
       equal(policy.exclude, []) &&
       typeof policy.session_duration === "string" &&
@@ -230,8 +242,8 @@ async function current(scope, token, request, body) {
   return envelope.result;
 }
 
-export function fingerprint(scope, policy) {
-  return inspect(scope, policy);
+export function fingerprint(scope, policy, includes) {
+  return inspect(scope, policy, includes);
 }
 
 const capsuleSize = 8192;
