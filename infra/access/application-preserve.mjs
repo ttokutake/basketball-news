@@ -67,7 +67,11 @@ function api(ref, token, request, note) {
         ...(put === undefined ? {} : { body: JSON.stringify(put) }),
       },
     );
-    if (!response.ok && put === undefined) {
+    if (!response.ok) {
+      if (put !== undefined) {
+        note(`PUT_HTTP_${response.status}`);
+        checked(false);
+      }
       note(
         response.status === 401
           ? "READ_UNAUTHORIZED"
@@ -116,8 +120,12 @@ export async function appProbe(
   note("REFERENCE");
   const ref = reference(approved);
   checked(typeof token === "string" && /^\S+$/.test(token));
-  const call = api(ref, token, request, (code) => note(`${phase}_${code}`));
   let phase = "INVENTORY";
+  let rejection;
+  const call = api(ref, token, request, (code) => {
+    if (code.startsWith("PUT_HTTP_")) rejection = code;
+    else note(`${phase}_${code}`);
+  });
   note(phase);
   const inventory = await call("apps?page=1&per_page=50");
   const items = inventory.result;
@@ -215,8 +223,9 @@ export async function appProbe(
     return "STOP: APP_ACCESS_POSTCHECK_FAILED";
   if (observed.status !== "fulfilled" || !observed.value)
     return "STOP: APP_STATE_POSTCHECK_FAILED";
-  return accepted
-    ? "MATCH: APP_ONE_PUT_PRESERVED"
+  if (accepted) return "MATCH: APP_ONE_PUT_PRESERVED";
+  return rejection
+    ? `STOP: APP_${rejection}_STATE_MATCHED`
     : "STOP: APP_PUT_UNCONFIRMED_STATE_MATCHED";
 }
 
@@ -296,12 +305,12 @@ async function cli(env, note) {
     return "MATCH: APP_PREFLIGHT_READY";
   }
   checked(command === "--stage" || command === "--put");
-  if (!env.CLOUDFLARE_ACCESS_WRITE_TOKEN)
+  if (!env.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN)
     return "STOP: APP_WRITE_TOKEN_MISSING";
   const path = join(env.RUNNER_TEMP, "access-app-rollback.sealed");
   return appProbe(
     JSON.parse(env.APP_APPROVED),
-    env.CLOUDFLARE_ACCESS_WRITE_TOKEN,
+    env.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN,
     {
       confirmMain,
       note,

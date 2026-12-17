@@ -2062,6 +2062,8 @@ test("Worker app probe backs up, writes once, and confirms unchanged Access", as
   let rejectWrite = false;
   let staleMain = false;
   let driftOnWrite = false;
+  let writeStatus;
+  let policyStatus;
   const request = async (url, opts) => {
     const route = new URL(url);
     if (route.host.endsWith(".workers.dev")) {
@@ -2089,11 +2091,17 @@ test("Worker app probe backs up, writes once, and confirms unchanged Access", as
         result_info: { page: 1, total_pages: 1, total_count: data.length },
       });
     }
+    if (policyStatus && route.pathname.includes("/policies/")) {
+      return new Response("must not appear in logs", { status: policyStatus });
+    }
     if (opts.method === "PUT") {
       writes++;
       assert.ok(route.pathname.endsWith(`/apps/${f.app.id}`));
       assert.deepEqual(JSON.parse(opts.body), draft);
       if (rejectWrite) throw new Error("transport");
+      if (writeStatus) {
+        return new Response("must not appear in logs", { status: writeStatus });
+      }
       state.updated_at = "2026-12-16T00:00:00Z";
       if (driftOnWrite) state.allowed_idps = [id(9)];
     }
@@ -2158,6 +2166,26 @@ test("Worker app probe backs up, writes once, and confirms unchanged Access", as
     "STOP: APP_STATE_POSTCHECK_FAILED",
   );
   assert.equal(writes, 3);
+
+  state = structuredClone(f.app);
+  driftOnWrite = false;
+  writeStatus = 400;
+  assert.equal(
+    await appProbe(ref, "fixture-token", { ...io, sealed: capsule }),
+    "STOP: APP_PUT_HTTP_400_STATE_MATCHED",
+  );
+  assert.equal(writes, 4);
+
+  policyStatus = 403;
+  const phases = [];
+  await assert.rejects(() =>
+    appProbe(ref, "fixture-token", {
+      ...io,
+      note: (phase) => phases.push(phase),
+    }),
+  );
+  assert.equal(phases.at(-1), "POLICY_READ_FORBIDDEN");
+  assert.equal(writes, 4);
 });
 
 test("automatic Worker check and manual plan share the same read-only draft decision", async () => {
