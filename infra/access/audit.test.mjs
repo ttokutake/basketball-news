@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   applicationPayload,
   workerPreserveDraft,
 } from "./application-payload.mjs";
 import { appProbe, draftReference } from "./application-preserve.mjs";
-import { audit, auditDeclared } from "./audit.mjs";
+import { audit, auditDeclared as auditWithDeclarations } from "./audit.mjs";
 import { auditForPolicy, checkRecoverySource, plan, select } from "./plan.mjs";
 import { intent } from "./policy-intent.mjs";
 import {
@@ -110,15 +109,12 @@ test("fixed account endpoints, no redirects or writes", async () => {
   );
 });
 test("daily checks use the declared policy duration, not the app baseline", async () => {
-  const declaration = readFileSync(
-    new URL("./policy.json", import.meta.url),
-    "utf8",
-  ).replace("preserve", "12h");
+  const declaration = base.replace("preserve", "12h");
   const entry = (env, request) =>
     auditDeclared(env, request, async (url) =>
       url.pathname.endsWith("/policy.json")
         ? declaration
-        : readFileSync(url, "utf8"),
+        : readFixtureDeclaration(url),
     );
   for (const [policyDuration, expectedResult] of [
     ["720m", "MATCH: checked fields only"],
@@ -137,12 +133,39 @@ test("daily checks use the declared policy duration, not the app baseline", asyn
 
 const appDeclaration = (duration) =>
   `${JSON.stringify({ session_duration: duration }, null, 2)}\n`;
+const base = `${JSON.stringify(
+  {
+    policy: "reviewed-single-worker",
+    decision: "allow",
+    include: "owner-only",
+    require: "reviewed-google-idp",
+    exclude: [],
+    session_duration: "preserve",
+  },
+  null,
+  2,
+)}\n`;
+function readFixtureDeclaration(url) {
+  if (url.pathname.endsWith("/policy.json")) return base;
+  assert.ok(url.pathname.endsWith("/application.json"));
+  return appDeclaration("preserve");
+}
+function auditDeclared(
+  env,
+  request,
+  read = readFixtureDeclaration,
+  shape,
+  draft,
+) {
+  return auditWithDeclarations(env, request, read, shape, draft);
+}
+
 function declaredApp(raw) {
   return (env, request) =>
     auditDeclared(env, request, async (url) =>
       url.pathname.endsWith("/application.json")
         ? raw
-        : readFileSync(url, "utf8"),
+        : readFixtureDeclaration(url),
     );
 }
 
@@ -784,9 +807,6 @@ test("disabled, unexpected or unavailable Worker cannot issue proof", async () =
     await assert.rejects(proof({ ...metadata, ...change }));
 });
 
-const base = readFileSync(new URL("./policy.json", import.meta.url), "utf8")
-  .replaceAll("\r\n", "\n")
-  .replace(/"session_duration": "[^"]+"/, '"session_duration": "preserve"');
 test("only the canonical owner-only policy and finite duration verbs parse", () => {
   assert.equal(intent(base), "preserve");
   assert.equal(intent(base.replace("preserve", "12h")), "12h");
