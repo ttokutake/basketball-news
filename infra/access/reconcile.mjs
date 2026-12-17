@@ -4,21 +4,23 @@ import { workerPreserveDraft } from "./application-payload.mjs";
 import { denied } from "./application-preserve.mjs";
 import { audit } from "./audit.mjs";
 import { seconds } from "./policy-intent.mjs";
+import { policyMembers, validMembers } from "./policy-members.mjs";
 import { backup, checked, fingerprint, restoreBody } from "./preserve.mjs";
 import { lookup } from "./worker.mjs";
 
 const repo = "ttokutake/basketball-news";
 const host = "basketball-news.tadatoshi-tokutake.workers.dev";
-const keys = ["app_hours", "policy_hours"];
-const make = (appHours, policyHours, precedence, autoRedirect) => ({
+const keys = ["app_hours", "policy_hours", "email_aliases"];
+const make = (appHours, policyHours, precedence, autoRedirect, members) => ({
   version: 1,
   worker: "basketball-news",
   path: "/",
-  admission: "owner-google-only",
+  admission: members ? "google-email-allowlist" : "owner-google-only",
   precedence,
   auto_redirect: autoRedirect,
   app_hours: appHours,
   policy_hours: policyHours,
+  ...(members ? { email_aliases: members } : {}),
 });
 
 const isHour = (n) => Number.isInteger(n) && n >= 1 && n <= 744;
@@ -36,16 +38,24 @@ export function accessDeclaration(raw) {
     d.policy_hours,
     d.precedence,
     d.auto_redirect,
+    d.email_aliases,
   );
   checked(
-    isHour(d.app_hours) &&
+    (d.email_aliases === undefined || validMembers(d.email_aliases)) &&
+      isHour(d.app_hours) &&
       isHour(d.policy_hours) &&
       typeof d.auto_redirect === "boolean" &&
       Number.isSafeInteger(d.precedence) &&
       d.precedence >= 0 &&
       raw.replaceAll("\r\n", "\n") === `${JSON.stringify(clean, null, 2)}\n`,
   );
-  return clean;
+  return make(
+    d.app_hours,
+    d.policy_hours,
+    d.precedence,
+    d.auto_redirect,
+    clean.email_aliases ?? ["owner"],
+  );
 }
 
 function unowned(d) {
@@ -57,13 +67,26 @@ export function threeWay(base, desired, live) {
     return { status: "STOP: AUTHORIZATION_DECLARATION_CHANGED" };
   if (!equal(unowned(base), unowned(live)))
     return { status: "STOP: ACCESS_CONDITION_DRIFT" };
-  const changed = keys.filter((key) => base[key] !== desired[key]);
+  const value = (state, key) =>
+    key === "email_aliases" ? (state[key] ?? ["owner"]) : state[key];
+  const matches = (a, b, key) => equal(value(a, key), value(b, key));
+  const changed = keys.filter((key) => !matches(base, desired, key));
   if (changed.length > 1) return { status: "STOP: MULTI_TARGET" };
-  if (keys.some((key) => live[key] !== base[key] && live[key] !== desired[key]))
+  if (
+    keys.some(
+      (key) => !matches(live, base, key) && !matches(live, desired, key),
+    )
+  )
     return { status: "STOP: BASE_DRIFT" };
-  const field = changed.find((key) => live[key] !== desired[key]);
+  const field = changed.find((key) => !matches(live, desired, key));
   return field
-    ? { status: "PLAN: DURATION_CHANGE", field }
+    ? {
+        status:
+          field === "email_aliases"
+            ? "PLAN: ALLOWLIST_CHANGE"
+            : "PLAN: DURATION_CHANGE",
+        field,
+      }
     : { status: "MATCH: DECLARED", field: null };
 }
 
@@ -118,6 +141,7 @@ async function observe(env, declaration, request, { legacy = false } = {}) {
           request,
         );
   checked(meta.host === host);
+  const members = legacy ? null : policyMembers(env);
   const configured = legacy
     ? undefined
     : {
@@ -128,6 +152,7 @@ async function observe(env, declaration, request, { legacy = false } = {}) {
           googleSelector(account, googleIdp) === env.ACCESS_GOOGLE_IDP_SELECTOR,
         precedence: declaration.precedence,
         auto_redirect: declaration.auto_redirect,
+        acceptedIncludes: (include) => members.read(include) !== null,
       };
   let result;
   await audit(
@@ -157,20 +182,23 @@ async function observe(env, declaration, request, { legacy = false } = {}) {
       const policyBody = fingerprint(
         { account, policy: policy.id, sha: env.GITHUB_SHA },
         policy,
+        members ? policy.include : undefined,
       ).body;
       const actual = make(
         hours(app.session_duration),
         hours(policy.session_duration),
         expected.precedence,
         expected.auto_redirect,
+        members?.read(policy.include),
       );
+      const { include: _, ...fixedPolicy } = omitDuration(policyBody);
       result = {
         scope,
         actual,
         selector: googleSelector(account, expected.google_idp_id),
         appBody,
         policyBody,
-        fixed: hash([scope, omitDuration(appBody), omitDuration(policyBody)]),
+        fixed: hash([scope, omitDuration(appBody), fixedPolicy]),
         // Meaningful even if a write is changed and changed back: compare both
         // timestamps as returned by Cloudflare in the preflight and immediately before PUT.
         before: hash([scope, actual, app, policy, listed]),
@@ -217,6 +245,7 @@ export async function planAccess(env, baseRaw, desiredRaw, request = fetch) {
     checked(credentials(env));
     const base = accessDeclaration(baseRaw);
     const desired = accessDeclaration(desiredRaw);
+    policyMembers(env).write(desired.email_aliases);
     const live = await observe(env, base, request);
     const plan = threeWay(base, desired, live.actual);
     if (!plan.field) return plan;
@@ -235,6 +264,7 @@ function planReference(env, base, desired, live) {
     env.GITHUB_BEFORE ?? null,
     base,
     desired,
+    policyMembers(env).write(desired.email_aliases),
     live.before,
   ]);
 }
@@ -318,7 +348,9 @@ export async function applyAccess(
     const target = app ? last.scope.app : last.scope.policy;
     const body = {
       ...(app ? last.appBody : last.policyBody),
-      session_duration: `${desired[plan.field]}h`,
+      ...(plan.field === "email_aliases"
+        ? { include: policyMembers(env).write(desired.email_aliases) }
+        : { session_duration: `${desired[plan.field]}h` }),
     };
     attempted = true;
     let acknowledged = false;

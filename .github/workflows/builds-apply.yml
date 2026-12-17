@@ -2,7 +2,10 @@ name: Production Builds plan and apply
 on:
   push:
     branches: [main]
-    paths: [workers-builds.json, infra/access/access.json]
+    paths:
+      - workers-builds.json
+      - infra/access/access.json
+      - .github/workflows/builds-apply.yml
 permissions:
   contents: read
 concurrency:
@@ -77,6 +80,7 @@ jobs:
         env:
           ACCESS_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          ACCESS_ALLOWED_EMAILS_JSON: ${{ secrets.ACCESS_ALLOWED_EMAILS_JSON }}
           ACCESS_BEFORE_SHA: ${{ github.event.before }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
   apply:
@@ -117,6 +121,7 @@ jobs:
         env:
           ACCESS_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          ACCESS_ALLOWED_EMAILS_JSON: ${{ secrets.ACCESS_ALLOWED_EMAILS_JSON }}
           ACCESS_BEFORE_SHA: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
           REFERENCE: ${{ needs.plan.outputs.access-reference }}
@@ -135,6 +140,7 @@ jobs:
         env:
           ACCESS_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          ACCESS_ALLOWED_EMAILS_JSON: ${{ secrets.ACCESS_ALLOWED_EMAILS_JSON }}
           ACCESS_BEFORE_SHA: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
           REFERENCE: ${{ needs.plan.outputs.access-reference }}

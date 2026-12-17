@@ -111,7 +111,15 @@ function filterShape(policy, key) {
   return value.length === 0 && equal(value, []) ? "EMPTY" : "NONEMPTY";
 }
 
-function mismatch(app, policy, e, email, env, desiredAppDuration) {
+function mismatch(
+  app,
+  policy,
+  e,
+  email,
+  env,
+  desiredAppDuration,
+  acceptedIncludes,
+) {
   const binding = one(app.policies);
   if (
     app.id !== e.application_id ||
@@ -149,7 +157,12 @@ function mismatch(app, policy, e, email, env, desiredAppDuration) {
     return "POLICY_BINDING";
   if (policy.decision !== "allow") return "POLICY_DECISION";
   if (policy.reusable !== true || policy.app_count !== 1) return "POLICY_REUSE";
-  if (!equal(policy.include, [{ email: { email } }])) return "POLICY_INCLUDE";
+  if (
+    acceptedIncludes
+      ? !acceptedIncludes(policy.include)
+      : !equal(policy.include, [{ email: { email } }])
+  )
+    return "POLICY_INCLUDE";
   const requireShape = equal(policy.require, [
     { login_method: { id: e.google_idp_id } },
   ])
@@ -344,8 +357,24 @@ export async function audit(
       return "STOP: APP_SESSION_UNPROVEN";
     const reason = !valid(e)
       ? invalidPolicyShape(e)
-      : (mismatch(app, policy, e, email, env, compareDuration) ??
-        mismatch(listed, policy, e, email, env, compareDuration));
+      : (mismatch(
+          app,
+          policy,
+          e,
+          email,
+          env,
+          compareDuration,
+          discoveredWorker?.acceptedIncludes,
+        ) ??
+        mismatch(
+          listed,
+          policy,
+          e,
+          email,
+          env,
+          compareDuration,
+          discoveredWorker?.acceptedIncludes,
+        ));
     if (reason) {
       stage = reason;
       return stop("STOP: drift or incomplete fields");

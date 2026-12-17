@@ -2995,6 +2995,7 @@ async function reconcileFixture() {
         value === f.policy ? "text" : "worker",
       );
       value.session_duration = patch.session_duration;
+      if (value === f.policy) value.include = patch.include;
     }
     return {
       status: 200,
@@ -3203,4 +3204,109 @@ test("an uncertain response is followed by GET only, with no blind retry", async
   });
   assert.equal(result, "STOP: WRITE_UNCERTAIN_STATE_MATCHES");
   assert.equal(f.requests.filter(([, method]) => method === "PUT").length, 1);
+});
+
+test("Access allowlist plan can add and revert a reviewed alias on the existing Google policy", async () => {
+  const f = await reconcileFixture();
+  const before = f.raw(f.baseline);
+  const after = f.raw({
+    ...f.baseline,
+    admission: "google-email-allowlist",
+    email_aliases: ["guest", "owner"],
+  });
+  f.env.ACCESS_ALLOWED_EMAILS_JSON = '{"guest":"guest@example.test"}';
+  for (const [base, desired, count] of [
+    [before, after, 2],
+    [after, before, 1],
+  ]) {
+    const plan = await planAccess(f.env, base, desired, f.request);
+    assert.equal(plan.status, "PLAN: ALLOWLIST_CHANGE");
+    const capsule = await stageAccess(f.env, base, desired, {
+      reference: plan.reference,
+      request: f.request,
+    });
+    assert.equal(
+      await applyAccess(f.env, base, desired, {
+        reference: plan.reference,
+        capsule,
+        confirmMain: async () => {},
+        request: f.request,
+      }),
+      "MATCH: ACCESS_DECLARED_APPLIED",
+    );
+    assert.equal(f.policy.include.length, count);
+    assert.equal(
+      f.policy.include.some(
+        ({ email }) => email.email === f.env.ACCESS_OWNER_EMAIL,
+      ),
+      true,
+    );
+    assert.deepEqual(f.policy.require, [{ login_method: { id: id(3) } }]);
+    assert.deepEqual(f.policy.exclude, []);
+    assert.equal(f.policy.session_duration, "24h");
+  }
+  assert.equal(f.requests.filter(([, m]) => m === "PUT").length, 2);
+  assert.ok(
+    f.requests
+      .filter(([, m]) => m === "PUT")
+      .every(([url]) => url.endsWith(`/access/policies/${id(2)}`)),
+  );
+});
+
+test("Access allowlist fails closed on unregistered members, changed mappings and unknown live rules", async () => {
+  const f = await reconcileFixture();
+  const baseline = f.raw(f.baseline);
+  const candidate = {
+    ...f.baseline,
+    admission: "google-email-allowlist",
+    email_aliases: ["guest", "owner"],
+  };
+  const desired = f.raw(candidate);
+  assert.ok(
+    (await planAccess(f.env, baseline, desired, f.request)).status.startsWith(
+      "STOP:",
+    ),
+  );
+  f.env.ACCESS_ALLOWED_EMAILS_JSON = '{"guest":"guest@example.test"}';
+  for (const email_aliases of [
+    ["guest"],
+    ["owner", "owner"],
+    ["everyone", "owner"],
+  ]) {
+    const invalid = f.raw({ ...candidate, email_aliases });
+    assert.ok(
+      (await planAccess(f.env, baseline, invalid, f.request)).status.startsWith(
+        "STOP:",
+      ),
+    );
+  }
+  const plan = await planAccess(f.env, baseline, desired, f.request);
+  const capsule = await stageAccess(f.env, baseline, desired, {
+    reference: plan.reference,
+    request: f.request,
+  });
+  assert.equal(
+    await applyAccess(
+      {
+        ...f.env,
+        ACCESS_ALLOWED_EMAILS_JSON: '{"guest":"other@example.test"}',
+      },
+      baseline,
+      desired,
+      {
+        reference: plan.reference,
+        capsule,
+        confirmMain: async () => {},
+        request: f.request,
+      },
+    ),
+    "STOP: ACCESS_WRITE_PREFLIGHT",
+  );
+  f.policy.include.push({ everyone: {} });
+  assert.ok(
+    (await planAccess(f.env, baseline, desired, f.request)).status.startsWith(
+      "STOP:",
+    ),
+  );
+  assert.ok(f.requests.every(([, method]) => method === "GET"));
 });
