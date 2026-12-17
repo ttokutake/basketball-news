@@ -124,4 +124,6 @@ API が補助識別子 `uid` を返す場合は、すでに対象ポリシーと
 
 `Access read-only comparison` の `app-preserve` は、正確な main のコミットと確認済みチェックを指定した場合だけ、既存の保護された本番環境で現在と同じ設定を一度だけ送ります。期限制御の実変更ではありません。一覧・詳細・再利用ポリシーを先に照合し、Worker ID・ポリシーのリンクと順序・許可 IdP・期限は維持し、未設定のホスト名は追加しません。
 
-書き込みの前後で匿名の画面・APIが Access に転送されることを確認し、書き込み後に設定を読み戻します。API がタイムアウトしても再送しません。直前の証跡は既存方式の暗号化で1日だけ保管します。自動復元や Google ログイン実機の確認は行いません。
+アプリの更新専用に、既存の GitHub Environment `cloudflare-access-production` に `CLOUDFLARE_ACCESS_APP_WRITE_TOKEN` を登録します。対象 Cloudflare アカウントに限定した短命トークンに、[Access: Apps の Edit と Access: Apps and Policies の Read](https://developers.cloudflare.com/fundamentals/api/reference/permissions/) を付けます。後者は更新の前後でアプリと再利用ポリシーを読み戻すためです。ポリシー更新用の `CLOUDFLARE_ACCESS_WRITE_TOKEN` とは別で、既存のシークレットを上書きしません。自動照合は既存の読み取り用トークンのままです。
+
+書き込みの前後で匿名の画面・APIが Access に転送されることを確認し、書き込み後に設定を読み戻します。API が拒否した場合は、設定と保護の一致を確認できたときだけ、固定の結果に HTTP ステータスを添えます。API がタイムアウトしても再送しません。直前の証跡は既存方式の暗号化で1日だけ保管します。自動復元や Google ログイン実機の確認は行いません。
