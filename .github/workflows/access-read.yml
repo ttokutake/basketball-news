@@ -7,11 +7,12 @@ on:
     branches: [main]
     paths:
       - infra/access/*.mjs
+      - infra/access/application.json
       - .github/workflows/access-read.yml
   workflow_dispatch:
     inputs:
       mode:
-        description: Read-only checks, or one reviewed update, trial or recovery
+        description: Read-only checks, or one reviewed apply, trial or rollback
         type: choice
         required: true
         default: compare
@@ -23,15 +24,17 @@ on:
             app-preserve,
             app-duration-trial,
             app-duration-recover,
+            app-apply,
+            app-rollback,
           ]
       source_run:
-        description: App trial run ID (only for interrupted-run recovery)
+        description: Source run ID (only for trial recovery or declared rollback)
         type: string
       revision:
         description: Exact reviewed main SHA (required only for app-preserve)
         type: string
       reviewed:
-        description: Confirmed dedicated scope, Google IdP test and policy ownership in dashboard
+        description: Reviewed the selected mode and its documented scope
         type: boolean
         required: true
         default: false
@@ -103,7 +106,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Check reviewed Access scope or baseline
-        if: github.event_name != 'workflow_dispatch' || (inputs.mode != 'app-preserve' && inputs.mode != 'app-duration-trial' && inputs.mode != 'app-duration-recover')
+        if: github.event_name != 'workflow_dispatch' || (inputs.mode != 'app-preserve' && inputs.mode != 'app-duration-trial' && inputs.mode != 'app-duration-recover' && inputs.mode != 'app-apply' && inputs.mode != 'app-rollback')
         env:
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
           ACCESS_REVIEWED: ${{ github.event_name != 'workflow_dispatch' || inputs.reviewed }}
@@ -130,10 +133,11 @@ jobs:
 
       - name: Prepare the reviewed app snapshot
         id: app-preflight
-        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'app-preserve' || inputs.mode == 'app-duration-trial')
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'app-preserve' || inputs.mode == 'app-duration-trial' || inputs.mode == 'app-apply')
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEWED_SHA: ${{ inputs.mode == 'app-duration-trial' && github.sha || inputs.revision }}
+          REVIEWED_SHA: ${{ inputs.mode != 'app-preserve' && github.sha || inputs.revision }}
+          APP_MODE: ${{ inputs.mode }}
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
           ACCESS_REVIEWED: ${{ inputs.reviewed }}
           ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
@@ -146,7 +150,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       ((inputs.mode == 'app-preserve' && github.sha == inputs.revision) ||
-       (inputs.mode == 'app-duration-trial' && inputs.revision == '' && inputs.source_run == '')) &&
+       ((inputs.mode == 'app-duration-trial' || inputs.mode == 'app-apply') && inputs.revision == '' && inputs.source_run == '')) &&
       inputs.reviewed &&
       github.repository == 'ttokutake/basketball-news' && github.repository_id == '1488747351' &&
       github.actor == 'ttokutake' && github.actor_id == '8026028' &&
@@ -169,7 +173,8 @@ jobs:
       - name: Recheck scope and seal an encrypted backup
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEWED_SHA: ${{ inputs.mode == 'app-duration-trial' && github.sha || inputs.revision }}
+          REVIEWED_SHA: ${{ inputs.mode == 'app-preserve' && inputs.revision || github.sha }}
+          APP_MODE: ${{ inputs.mode }}
           APP_TRIAL_DURATION: ${{ inputs.mode == 'app-duration-trial' && '12h' || '' }}
           APP_APPROVED: ${{ needs.compare.outputs.approved }}
           CLOUDFLARE_ACCESS_APP_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN }}
@@ -177,14 +182,15 @@ jobs:
       - name: Keep encrypted evidence for one day
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ inputs.mode == 'app-duration-trial' && 'access-app-trial-original' || 'access-app-rollback-sealed' }}
+          name: ${{ inputs.mode == 'app-apply' && 'access-app-declared-original' || (inputs.mode == 'app-duration-trial' && 'access-app-trial-original' || 'access-app-rollback-sealed') }}
           path: ${{ runner.temp }}/access-app-rollback.sealed
           retention-days: 1
           if-no-files-found: error
       - name: Run the reviewed operation and verify
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEWED_SHA: ${{ inputs.mode == 'app-duration-trial' && github.sha || inputs.revision }}
+          REVIEWED_SHA: ${{ inputs.mode == 'app-preserve' && inputs.revision || github.sha }}
+          APP_MODE: ${{ inputs.mode }}
           APP_TRIAL_DURATION: ${{ inputs.mode == 'app-duration-trial' && '12h' || '' }}
           APP_APPROVED: ${{ needs.compare.outputs.approved }}
           CLOUDFLARE_ACCESS_APP_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN }}
@@ -192,7 +198,7 @@ jobs:
   recover-app-duration:
     needs: worker
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.mode == 'app-duration-recover' &&
+      github.event_name == 'workflow_dispatch' && (inputs.mode == 'app-duration-recover' || inputs.mode == 'app-rollback') &&
       inputs.reviewed && inputs.revision == '' && inputs.source_run != '' &&
       github.repository == 'ttokutake/basketball-news' && github.repository_id == '1488747351' &&
       github.actor == 'ttokutake' && github.actor_id == '8026028' &&
@@ -215,22 +221,25 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Verify the interrupted trial source
+      - name: Verify the source run and rollback backup
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEWED_SHA: ${{ github.sha }}
           SOURCE_RUN: ${{ inputs.source_run }}
+          APP_MODE: ${{ inputs.mode }}
         run: node infra/access/application-preserve.mjs --check-trial-source
       - name: Download the verified encrypted backup
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.source_run }}
-        run: gh run download "$SOURCE_RUN" --repo github.com/ttokutake/basketball-news --name access-app-trial-original --dir "$RUNNER_TEMP/access-app-trial-source"
-      - name: Restore only the exact matching trial state
+          BACKUP_NAME: ${{ inputs.mode == 'app-rollback' && 'access-app-declared-original' || 'access-app-trial-original' }}
+        run: gh run download "$SOURCE_RUN" --repo github.com/ttokutake/basketball-news --name "$BACKUP_NAME" --dir "$RUNNER_TEMP/access-app-trial-source"
+      - name: Restore only the exact matching changed state
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEWED_SHA: ${{ github.sha }}
           SOURCE_RUN: ${{ inputs.source_run }}
+          APP_MODE: ${{ inputs.mode }}
           ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ACCESS_APP_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN }}
         run: node infra/access/application-preserve.mjs --recover-trial

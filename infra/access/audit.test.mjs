@@ -7,6 +7,7 @@ import {
 } from "./application-payload.mjs";
 import {
   appProbe,
+  declaredReference,
   draftReference,
   recoverAppDuration,
   verifyTrialSource,
@@ -162,8 +163,9 @@ function auditDeclared(
   read = readFixtureDeclaration,
   shape,
   draft,
+  change,
 ) {
-  return auditWithDeclarations(env, request, read, shape, draft);
+  return auditWithDeclarations(env, request, read, shape, draft, change);
 }
 
 function declaredApp(raw) {
@@ -2164,6 +2166,7 @@ test("domainless Worker shortening changes only the app lifetime and plans with 
   ]);
   f.env.ACCESS_MODE = "app-plan";
   let approved = false;
+  let changeCount = 0;
   const plan = (env, request) =>
     auditDeclared(
       env,
@@ -2174,9 +2177,13 @@ test("domainless Worker shortening changes only the app lifetime and plans with 
       () => {
         approved = true;
       },
+      () => {
+        changeCount++;
+      },
     );
   assert.equal(await f.run(undefined, plan), "PLAN: APP_SHORTEN_ONLY");
   assert.equal(approved, false);
+  assert.equal(changeCount, 1);
   assert.equal(f.calls.length, 3);
   assert.ok(f.calls.every((call) => call[1] === "GET"));
   f.calls.length = 0;
@@ -2191,6 +2198,7 @@ test("domainless Worker shortening changes only the app lifetime and plans with 
   f.apps[0] = structuredClone(f.app);
   assert.equal(await f.run(undefined, plan), "PLAN: APP_IN_SYNC");
   assert.equal(approved, false);
+  assert.equal(changeCount, 1);
 });
 
 test("Worker duration trial checks the scoped change and restores the original in one run", async () => {
@@ -2200,10 +2208,17 @@ test("Worker duration trial checks the scoped change and restores the original i
     "unrelated-drift",
     "restore-not-applied",
     "wrong-run",
+    "declared",
+    "wrong-declaration",
+    "wrong-apply-mode",
     "no-backup",
   ]) {
     const f = await bound();
     f.expected.hostname = "basketball-news.tadatoshi-tokutake.workers.dev";
+    f.env.WORKER_PROOF = await proof({
+      ...metadata,
+      subdomain: { enabled: true, url: `https://${f.expected.hostname}` },
+    });
     const original = workerPreserveDraft(
       f.app,
       f.app,
@@ -2211,7 +2226,7 @@ test("Worker duration trial checks the scoped change and restores the original i
       f.env.ACCESS_ACCOUNT_ID,
       f.policy,
     );
-    const ref = draftReference(
+    let ref = draftReference(
       f.env.ACCESS_ACCOUNT_ID,
       f.app,
       f.policy,
@@ -2219,6 +2234,31 @@ test("Worker duration trial checks the scoped change and restores the original i
       f.expected,
     );
     const trial = { sha: "a".repeat(40), run: "123", duration: "12h" };
+    if (
+      ["declared", "wrong-declaration", "wrong-apply-mode"].includes(scenario)
+    ) {
+      trial.operation = "app-apply";
+      f.env.ACCESS_MODE = "app-plan";
+      const plan = await f.run(undefined, (env, request) =>
+        auditDeclared(
+          env,
+          request,
+          async (url) =>
+            url.pathname.endsWith("/application.json")
+              ? appDeclaration("12h")
+              : base,
+          undefined,
+          () => assert.fail("must not emit a preserve reference"),
+          (value) => {
+            ref = declaredReference(value, trial);
+          },
+        ),
+      );
+      assert.equal(plan, "PLAN: APP_SHORTEN_ONLY");
+      assert.equal(ref.mode, "app-apply");
+      assert.equal(ref.duration, "12h");
+      assert.ok(f.calls.every((call) => call[1] === "GET"));
+    }
     const app = structuredClone(f.app);
     const operations = [];
     const state = [];
@@ -2299,6 +2339,22 @@ test("Worker duration trial checks the scoped change and restores the original i
       assert.deepEqual(operations, []);
       continue;
     }
+    if (scenario === "wrong-declaration" || scenario === "wrong-apply-mode") {
+      await assert.rejects(() =>
+        appProbe(ref, "fixture-token", {
+          ...io,
+          sealed,
+          trial: {
+            ...trial,
+            ...(scenario === "wrong-declaration"
+              ? { duration: "24h" }
+              : { operation: undefined }),
+          },
+        }),
+      );
+      assert.deepEqual(operations, []);
+      continue;
+    }
     const result = await appProbe(ref, "fixture-token", { ...io, sealed });
     if (scenario === "unrelated-drift") {
       assert.equal(result, "STOP: APP_TRIAL_SHORTENING_NOT_VERIFIED");
@@ -2336,6 +2392,29 @@ test("Worker duration trial checks the scoped change and restores the original i
       assert.equal(app.session_duration, original.session_duration);
       assert.equal(await recover(trial), "MATCH: APP_TRIAL_ALREADY_RESTORED");
       assert.equal(restoreTries, 1);
+    } else if (scenario === "declared") {
+      assert.equal(result, "MATCH: APP_DECLARED_DURATION_APPLIED");
+      assert.deepEqual(operations, ["12h"]);
+      assert.equal(state.at(-1), "720m");
+      const recover = (source) =>
+        recoverAppDuration(ref.account, source, "fixture-token", sealed, {
+          request,
+          confirmMain: () => {},
+        });
+      await assert.rejects(() => recover({ ...trial, operation: undefined }));
+      app.allowed_idps = [id(9)];
+      await assert.rejects(() => recover(trial));
+      app.allowed_idps = structuredClone(f.app.allowed_idps);
+      assert.deepEqual(operations, ["12h"]);
+      assert.equal(
+        await recover(trial),
+        "MATCH: APP_DECLARED_DURATION_RESTORED",
+      );
+      assert.equal(
+        await recover(trial),
+        "MATCH: APP_DECLARED_ALREADY_RESTORED",
+      );
+      assert.deepEqual(operations, ["12h", "24h"]);
     } else {
       assert.equal(result, "MATCH: APP_TRIAL_SHORTENED_AND_RESTORED");
       assert.deepEqual(operations, ["12h", "24h"]);
@@ -2373,6 +2452,28 @@ test("app trial recovery verifies the originating protected run and its encrypte
       return Response.json(isArtifact ? { total_count: 1, artifacts: [b] } : a);
     };
   await verifyTrialSource("123", sha, "fixture-token", request());
+  await assert.rejects(() =>
+    verifyTrialSource("123", sha, "fixture-token", request(), "app-apply"),
+  );
+  const declaredArtifact = {
+    ...artifact,
+    name: "access-app-declared-original",
+  };
+  await verifyTrialSource(
+    "123",
+    sha,
+    "fixture-token",
+    request(run, declaredArtifact),
+    "app-apply",
+  );
+  await assert.rejects(() =>
+    verifyTrialSource(
+      "123",
+      sha,
+      "fixture-token",
+      request(run, declaredArtifact),
+    ),
+  );
   await assert.rejects(() =>
     verifyTrialSource(
       "123",
