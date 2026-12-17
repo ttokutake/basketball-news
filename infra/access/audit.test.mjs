@@ -2288,10 +2288,14 @@ test("Worker duration trial checks the scoped change and restores the original i
       ...metadata,
       subdomain: { enabled: true, url: `https://${f.expected.hostname}` },
     });
+    if (scenario === "subsequent-declaration") {
+      f.app.session_duration = "1440m";
+      f.expected.session_duration = "48h";
+    }
     const original = workerPreserveDraft(
       f.app,
       f.app,
-      f.expected,
+      { ...f.expected, session_duration: f.app.session_duration },
       f.env.ACCESS_ACCOUNT_ID,
       f.policy,
     );
@@ -2318,8 +2322,6 @@ test("Worker duration trial checks the scoped change and restores the original i
         previous: "1".repeat(40),
         transition: "2".repeat(40),
       };
-      if (scenario === "subsequent-declaration")
-        f.expected.session_duration = "48h";
       const plan = await f.run(undefined, (env, request) =>
         auditDeclared(
           env,
@@ -2499,7 +2501,8 @@ test("Worker duration trial checks the scoped change and restores the original i
         await recover(trial),
         "MATCH: APP_DECLARED_ALREADY_RESTORED",
       );
-      assert.deepEqual(operations, ["12h", "24h"]);
+      assert.deepEqual(operations, ["12h", original.session_duration]);
+      assert.equal(app.session_duration, original.session_duration);
     } else {
       assert.equal(result, "MATCH: APP_TRIAL_SHORTENED_AND_RESTORED");
       assert.deepEqual(operations, ["12h", "24h"]);
