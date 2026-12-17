@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { declaredPrevious } from "./application-history.mjs";
 import {
   applicationPayload,
   workerDurationPayload,
@@ -164,8 +165,9 @@ function auditDeclared(
   shape,
   draft,
   change,
+  prior,
 ) {
-  return auditWithDeclarations(env, request, read, shape, draft, change);
+  return auditWithDeclarations(env, request, read, shape, draft, change, prior);
 }
 
 function declaredApp(raw) {
@@ -2201,6 +2203,72 @@ test("domainless Worker shortening changes only the app lifetime and plans with 
   assert.equal(changeCount, 1);
 });
 
+test("previous app declaration is read from the last first-parent change", () => {
+  const head = "c".repeat(40);
+  const transition = "b".repeat(40);
+  const previous = "a".repeat(40);
+  const path = "infra/access/application.json";
+  const git = (args) => {
+    if (args[0] === "log") {
+      assert.deepEqual(args, [
+        "log",
+        "-1",
+        "--first-parent",
+        "--format=%H",
+        head,
+        "--",
+        path,
+      ]);
+      return transition;
+    }
+    if (args[0] === "rev-parse") return args[1] === "HEAD" ? head : previous;
+    if (args[0] === "show")
+      return appDeclaration(args[1] === `${previous}:${path}` ? "24h" : "12h");
+    assert.fail();
+  };
+  assert.deepEqual(declaredPrevious(head, "12h", git), {
+    transition,
+    previous,
+    prior: "24h",
+  });
+  assert.throws(() => declaredPrevious(previous, "12h", git));
+  assert.throws(() => declaredPrevious(head, "24h", git));
+});
+
+test("unexplained live drift cannot become the prior declaration", async () => {
+  const f = await bound();
+  f.env.ACCESS_MODE = "app-plan";
+  f.expected.session_duration = "48h";
+  const read = async (url) =>
+    url.pathname.endsWith("/application.json") ? appDeclaration("12h") : base;
+  for (const [prior, result] of [
+    [undefined, "STOP: APP_PAYLOAD_UNPROVEN_WORKER_PRECONDITION_FAILED"],
+    ["12h", "STOP: APP_PRIOR_DECLARATION_DRIFT"],
+    ["24h", "PLAN: APP_SHORTEN_ONLY"],
+  ]) {
+    f.calls.length = 0;
+    let changes = 0;
+    assert.equal(
+      await f.run(undefined, (env, request) =>
+        auditDeclared(
+          env,
+          request,
+          read,
+          undefined,
+          undefined,
+          () => {
+            changes++;
+          },
+          prior,
+        ),
+      ),
+      result,
+    );
+    assert.equal(changes, prior === "24h" ? 1 : 0);
+    assert.ok(f.calls.every((c) => c[1] === "GET"));
+  }
+});
+
 test("Worker duration trial checks the scoped change and restores the original in one run", async () => {
   for (const scenario of [
     "normal",
@@ -2209,6 +2277,7 @@ test("Worker duration trial checks the scoped change and restores the original i
     "restore-not-applied",
     "wrong-run",
     "declared",
+    "subsequent-declaration",
     "wrong-declaration",
     "wrong-apply-mode",
     "no-backup",
@@ -2235,10 +2304,22 @@ test("Worker duration trial checks the scoped change and restores the original i
     );
     const trial = { sha: "a".repeat(40), run: "123", duration: "12h" };
     if (
-      ["declared", "wrong-declaration", "wrong-apply-mode"].includes(scenario)
+      [
+        "declared",
+        "wrong-declaration",
+        "wrong-apply-mode",
+        "subsequent-declaration",
+      ].includes(scenario)
     ) {
       trial.operation = "app-apply";
       f.env.ACCESS_MODE = "app-plan";
+      const previous = {
+        prior: scenario === "subsequent-declaration" ? "24h" : "preserve",
+        previous: "1".repeat(40),
+        transition: "2".repeat(40),
+      };
+      if (scenario === "subsequent-declaration")
+        f.expected.session_duration = "48h";
       const plan = await f.run(undefined, (env, request) =>
         auditDeclared(
           env,
@@ -2250,8 +2331,9 @@ test("Worker duration trial checks the scoped change and restores the original i
           undefined,
           () => assert.fail("must not emit a preserve reference"),
           (value) => {
-            ref = declaredReference(value, trial);
+            ref = declaredReference(value, { ...trial, previous });
           },
+          previous.prior,
         ),
       );
       assert.equal(plan, "PLAN: APP_SHORTEN_ONLY");
@@ -2392,7 +2474,10 @@ test("Worker duration trial checks the scoped change and restores the original i
       assert.equal(app.session_duration, original.session_duration);
       assert.equal(await recover(trial), "MATCH: APP_TRIAL_ALREADY_RESTORED");
       assert.equal(restoreTries, 1);
-    } else if (scenario === "declared") {
+    } else if (
+      scenario === "declared" ||
+      scenario === "subsequent-declaration"
+    ) {
       assert.equal(result, "MATCH: APP_DECLARED_DURATION_APPLIED");
       assert.deepEqual(operations, ["12h"]);
       assert.equal(state.at(-1), "720m");

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { declaredPrevious } from "./application-history.mjs";
 import { appIntent } from "./application-intent.mjs";
 import {
   workerDurationPayload,
@@ -54,14 +55,26 @@ export function draftReference(account, app, policy, payload, expected) {
 }
 export function declaredReference(
   { account, app, policy, original, expected, plan, duration },
-  { sha, run },
+  { sha, run, previous },
 ) {
   return {
     ...draftReference(account, app, policy, original, expected),
     ...trialScope(account, { sha, run, operation: "app-apply" }),
     duration,
+    previous,
     plan: stamp(plan),
   };
+}
+function validPrevious(previous, desired, live) {
+  return (
+    previous &&
+    hex(previous.transition, 40) &&
+    hex(previous.previous, 40) &&
+    previous.transition !== previous.previous &&
+    ["preserve", "24h", "12h"].includes(previous.prior) &&
+    previous.prior !== desired &&
+    (previous.prior === "preserve" || seconds(previous.prior) === seconds(live))
+  );
 }
 function reference(value) {
   checked(
@@ -333,7 +346,8 @@ export async function appProbe(
   checked(declared === (ref.mode === "app-apply"));
   if (declared)
     checked(
-      ref.repo === repo &&
+      validPrevious(ref.previous, trial.duration, state.app.session_duration) &&
+        ref.repo === repo &&
         ref.sha === scope.sha &&
         ref.run === scope.run &&
         ref.duration === trial.duration &&
@@ -449,7 +463,12 @@ export async function recoverAppDuration(
       stage.approved.repo === repo &&
         stage.approved.sha === scope.sha &&
         stage.approved.run === scope.run &&
-        stage.approved.duration === stage.duration,
+        stage.approved.duration === stage.duration &&
+        validPrevious(
+          stage.approved.previous,
+          stage.duration,
+          app.session_duration,
+        ),
     );
   checked(before !== null && shortened !== null && shortened < before);
   await confirmMain();
@@ -577,6 +596,7 @@ async function cli(env, note) {
       return "MATCH: APP_DECLARATION_COMPARED";
     if (operation && desired === "preserve")
       return "MATCH: APP_DECLARATION_NO_CHANGE";
+    const previous = operation ? declaredPrevious(sha, desired) : undefined;
     let approved;
     let policyReadiness;
     note("READ_PRECHECK");
@@ -606,9 +626,11 @@ async function cli(env, note) {
             approved = declaredReference(value, {
               sha,
               run: env.GITHUB_RUN_ID,
+              previous,
             });
           }
         : undefined,
+      previous?.prior,
     );
     if (operation && result === "PLAN: APP_IN_SYNC")
       return "MATCH: APP_DECLARATION_NO_CHANGE";

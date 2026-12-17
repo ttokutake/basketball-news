@@ -184,6 +184,7 @@ export async function audit(
     recordAppShape,
     recordAppPreserve,
     recordAppChange,
+    priorAppDuration = "preserve",
   } = {},
 ) {
   let stage = "INPUT";
@@ -332,13 +333,23 @@ export async function audit(
       const report = (reason) => {
         shape = reason;
       };
+      const priorMatches =
+        priorAppDuration === "preserve" ||
+        (["12h", "24h"].includes(priorAppDuration) &&
+          seconds(app.session_duration) === seconds(priorAppDuration));
+      if (result === "PLAN: APP_SHORTEN_ONLY" && !priorMatches)
+        return "STOP: APP_PRIOR_DECLARATION_DRIFT";
+      const previous =
+        priorAppDuration === "preserve"
+          ? e
+          : { ...e, session_duration: app.session_duration };
       const verifiedDraft =
         result === "PLAN: APP_SHORTEN_ONLY"
           ? workerDurationPayload(
               appDuration,
               listed,
               app,
-              e,
+              previous,
               account,
               policy,
               report,
@@ -445,6 +456,7 @@ export async function auditDeclared(
   recordAppShape,
   recordAppPreserve,
   recordAppChange,
+  priorAppDuration,
 ) {
   if (env.ACCESS_MODE === "scope") return audit(env, request);
   let desired;
@@ -475,6 +487,7 @@ export async function auditDeclared(
       recordAppShape,
       recordAppPreserve,
       recordAppChange,
+      priorAppDuration,
     },
   );
 }
