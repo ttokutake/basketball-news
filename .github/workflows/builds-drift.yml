@@ -25,7 +25,7 @@ jobs:
     needs: declaration
     if: needs.declaration.outputs.configured == 'true'
     runs-on: ubuntu-latest
-    environment: cloudflare-builds-read
+    environment: cloudflare-access-read
     permissions:
       contents: read
       pull-requests: read
@@ -50,20 +50,28 @@ jobs:
             -f state=open -f base=main -f "head=${GITHUB_REPOSITORY%%/*}:$HEAD_BRANCH" \
             | jq -e --arg head "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" \
               '[.[] | select(.head.sha == $head and .head.repo.full_name == $repo and .base.repo.full_name == $repo and .base.ref == "main")] | length == 1' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/contents/workers-builds.json" --method GET \
-            -f "ref=$HEAD_SHA" -H "Accept: application/vnd.github.raw+json" \
-            > "$RUNNER_TEMP/workers-builds-proposal.json"
-          test "$(wc -c < "$RUNNER_TEMP/workers-builds-proposal.json")" -le 16384
+          for path in workers-builds.json infra/access/access.json; do
+            file="$RUNNER_TEMP/proposal-${path##*/}"
+            gh api "repos/$GITHUB_REPOSITORY/contents/$path" --method GET \
+              -f "ref=$HEAD_SHA" -H "Accept: application/vnd.github.raw+json" > "$file"
+            test "$(wc -c < "$file")" -le 16384
+          done
       - name: Verify and mask Worker identity before checking the Environment variable
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_BUILDS_READ_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
+          CLOUDFLARE_BUILDS_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
         run: node scripts/inspect-workers-builds.mjs --mask-worker
-      - run: node scripts/check-workers-builds.mjs --proposal "$RUNNER_TEMP/workers-builds-proposal.json"
+      - run: node scripts/check-workers-builds.mjs --proposal "$RUNNER_TEMP/proposal-workers-builds.json"
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_WORKER_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG == env.VERIFIED_TAG && env.VERIFIED_TAG || 'invalid' }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
+      - name: Check declared Access settings
+        run: node infra/access/run-declaration.mjs pr "$RUNNER_TEMP/proposal-access.json"
+        env:
+          ACCESS_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
       - name: Confirm checked main is still current
         env:
           GH_TOKEN: ${{ github.token }}

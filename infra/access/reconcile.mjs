@@ -57,8 +57,6 @@ export function threeWay(base, desired, live) {
     return { status: "STOP: AUTHORIZATION_DECLARATION_CHANGED" };
   if (!equal(unowned(base), unowned(live)))
     return { status: "STOP: ACCESS_CONDITION_DRIFT" };
-  if (keys.some((key) => desired[key] > base[key]))
-    return { status: "STOP: DURATION_WIDENING" };
   const changed = keys.filter((key) => base[key] !== desired[key]);
   if (changed.length > 1) return { status: "STOP: MULTI_TARGET" };
   if (keys.some((key) => live[key] !== base[key] && live[key] !== desired[key]))
