@@ -137,3 +137,11 @@ Access コードの保護 main への反映後、読み取りリハーサルの 
 - **Access read-only comparison** の新規実行で、保護された `main`、`app-duration-trial`、確認チェックを選ぶ。revision・source_run は空欄にする。既存の構成と期限が基準に一致し、12時間への短縮になる場合に限る。本人による承認を得てから起動する。この試験は `application.json` の平常時の宣言を変更しない。
 - 書き込み前に、既存の `cloudflare-access-production` の短命 `CLOUDFLARE_ACCESS_APP_WRITE_TOKEN` で元の本文を暗号化して保存する。試験は本体期限だけを変更し、APIで12時間を読んだら同じ実行の中で元の値に戻す。再利用ポリシー、Google IdP、Worker の紐付けは維持する。成功は `MATCH: APP_TRIAL_SHORTENED_AND_RESTORED`。自分でログインして動作を試す必要はない。
 - 中断した場合は新しい試験を起動し直さない。同じ main コミット、同じ未失効トークンで、バックアップ作成から30分以内に `app-duration-recover` と元の試験の `source_run` を指定する（revision は空欄）。復元前に、試験時と同じ対象・ポリシー・認証設定かを読み取って確認する。元に戻っていれば書き込まない。復元が拒否された場合は別の設定を上書きせず、対象アプリの期限だけを管理者が確認する。
+
+### アプリの期限をコードから反映・元に戻す
+
+1. `infra/access/application.json` に希望する期限（`12h` または `24h`）を書き、PRでレビューして保護された `main` にマージする。現在の設定を維持する場合は `preserve` のままにする。対象が既存の Worker・ポリシーに一致し、読み取り基準の期限から短縮できる場合のみ反映する。
+2. **Access read-only comparison** の **Run workflow** で `main`、`app-apply`、確認チェックを選ぶ。`revision` と `source_run` は空欄で1回実行する。既存のアプリ用書き込みトークンを使い、`preserve` または同じ値なら書き込まない。別の設定は変更しない。成功は `MATCH: APP_DECLARED_DURATION_APPLIED` と次回の読み取り照合で確認できる。反映前は期限の差分が出る。
+3. 直ちに戻す場合は、バックアップを作成してから30分以内に、同じ `main` のまま `app-rollback` を選び、`source_run` に反映の実行IDを入れる。復元まで同じトークンを維持する。適用後の状態が一致する場合だけ元の値に戻し、`MATCH: APP_DECLARED_DURATION_RESTORED` で確認する。復元後は宣言も元の値（または以前の `preserve`）に戻す。それ以外の設定も変更されていた場合や復元期限を過ぎた場合には、この操作は書き込まない。
+
+`app-duration-trial` は実行内で自動復元する試験、`app-apply` は宣言値を残す運用。定期照合は読み取りのみ。
