@@ -2297,3 +2297,41 @@ test("scheduled audit reports link and app issues independently for both GETs", 
   assert.equal(f.calls.length, 3);
   assert.ok(f.calls.every((call) => call[1] === "GET"));
 });
+
+test("writer rehearsal identifies forbidden inventory without sending a PUT", async () => {
+  const f = await bound();
+  f.expected.hostname = "basketball-news.tadatoshi-tokutake.workers.dev";
+  const scope = draftReference(
+    f.env.ACCESS_ACCOUNT_ID,
+    f.app,
+    f.policy,
+    workerPreserveDraft(
+      f.app,
+      f.app,
+      f.expected,
+      f.env.ACCESS_ACCOUNT_ID,
+      f.policy,
+    ),
+    f.expected,
+  );
+  const notes = [];
+  let sent = 0;
+  await assert.rejects(() =>
+    appProbe(scope, "fake-token", {
+      note: (name) => notes.push(name),
+      confirmMain: () => assert.fail("must not reach main verification"),
+      save: () => assert.fail("must not create a backup"),
+      request: async (_url, options) => {
+        assert.equal(options.method, "GET");
+        sent++;
+        return new Response("must-not-log", { status: 403 });
+      },
+    }),
+  );
+  assert.equal(sent, 1);
+  assert.deepEqual(notes, [
+    "REFERENCE",
+    "INVENTORY",
+    "INVENTORY_READ_FORBIDDEN",
+  ]);
+});

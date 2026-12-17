@@ -52,7 +52,7 @@ function reference(value) {
   );
   return value;
 }
-function api(ref, token, request) {
+function api(ref, token, request, note) {
   return async (path, put) => {
     const response = await request(
       `https://api.cloudflare.com/client/v4/accounts/${ref.account}/access/${path}`,
@@ -67,6 +67,15 @@ function api(ref, token, request) {
         ...(put === undefined ? {} : { body: JSON.stringify(put) }),
       },
     );
+    if (!response.ok && put === undefined) {
+      note(
+        response.status === 401
+          ? "READ_UNAUTHORIZED"
+          : response.status === 403
+            ? "READ_FORBIDDEN"
+            : "READ_HTTP",
+      );
+    }
     checked(response.ok);
     const body = await response.json();
     checked(
@@ -102,11 +111,14 @@ export async function denied(request) {
 export async function appProbe(
   approved,
   token,
-  { request = fetch, confirmMain, save, sealed } = {},
+  { request = fetch, confirmMain, save, sealed, note = () => {} } = {},
 ) {
+  note("REFERENCE");
   const ref = reference(approved);
   checked(typeof token === "string" && /^\S+$/.test(token));
-  const call = api(ref, token, request);
+  const call = api(ref, token, request, (code) => note(`${phase}_${code}`));
+  let phase = "INVENTORY";
+  note(phase);
   const inventory = await call("apps?page=1&per_page=50");
   const items = inventory.result;
   checked(
@@ -118,6 +130,7 @@ export async function appProbe(
       items.every((app) => typeof app?.id === "string" && uuid.test(app.id)) &&
       new Set(items.map((app) => app.id.toLowerCase())).size === items.length,
   );
+  note("TARGET");
   const candidates = items.filter(
     (app) => stamp([ref.account, app.id]) === ref.target,
   );
@@ -137,10 +150,14 @@ export async function appProbe(
       ),
   );
   const appPath = `apps/${listed.id}`;
+  phase = "APPLICATION";
+  note(phase);
   const app = await call(appPath);
   const link = app.policies?.[0];
   checked(typeof link?.id === "string" && uuid.test(link.id));
   const policyPath = `policies/${link.id}`;
+  phase = "POLICY";
+  note(phase);
   const policy = await call(policyPath);
   const expected = {
     hostname: host,
@@ -154,6 +171,7 @@ export async function appProbe(
     app_name: app.name,
     auto_redirect: app.auto_redirect_to_identity,
   };
+  note("STATE");
   const payload = workerPreserveDraft(
     listed,
     app,
@@ -162,14 +180,19 @@ export async function appProbe(
     policy,
   );
   checked(payload && stamp({ app, policy, payload }) === ref.full);
+  note("MAIN");
   await confirmMain();
+  note("ACCESS_REDIRECT");
   await denied(request);
   if (sealed === undefined) {
+    note("BACKUP");
     await save(backup(ref, token, { app, policy, payload }));
     return "MATCH: APP_BACKUP_SEALED";
   }
+  note("RESTORE_CHECK");
   const before = restoreBody(ref, token, sealed);
   checked(stamp(before) === ref.full);
+  note("MAIN");
   await confirmMain();
   let accepted = false;
   try {
@@ -197,8 +220,10 @@ export async function appProbe(
     : "STOP: APP_PUT_UNCONFIRMED_STATE_MATCHED";
 }
 
-async function cli(env) {
+async function cli(env, note) {
   const command = process.argv[2];
+  const rehearsal = command === "--rehearse";
+  note("CONTEXT");
   const sha = env.GITHUB_SHA;
   checked(
     hex(sha, 40) &&
@@ -210,7 +235,9 @@ async function cli(env) {
       env.GITHUB_ACTOR === "ttokutake" &&
       env.GITHUB_ACTOR_ID === "8026028" &&
       env.GITHUB_TRIGGERING_ACTOR === env.GITHUB_ACTOR &&
-      env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      (rehearsal
+        ? env.GITHUB_EVENT_NAME === "push"
+        : env.GITHUB_EVENT_NAME === "workflow_dispatch") &&
       env.REVIEWED_SHA === sha,
   );
   const confirmMain = async () => {
@@ -227,9 +254,11 @@ async function cli(env) {
     );
     checked(r.ok && (await r.json()).commit?.sha === sha);
   };
-  if (command === "--preflight") {
+  if (command === "--preflight" || rehearsal) {
+    note("MAIN");
     await confirmMain();
     let approved;
+    note("READ_PRECHECK");
     const result = await auditDeclared(
       { ...env, ACCESS_MODE: "app-plan" },
       fetch,
@@ -247,6 +276,18 @@ async function cli(env) {
     );
     if (!approved)
       return result.startsWith("STOP:") ? result : "STOP: APP_DRAFT_UNPROVEN";
+    if (rehearsal) {
+      await appProbe(approved, env.CLOUDFLARE_ACCESS_READ_TOKEN, {
+        request: (url, options) => {
+          checked((options.method ?? "GET") === "GET");
+          return fetch(url, options);
+        },
+        confirmMain,
+        save: async (capsule) => capsule.fill(0),
+        note,
+      });
+      return "MATCH: APP_READ_REHEARSAL";
+    }
     await writeFile(
       env.GITHUB_OUTPUT,
       `approved=${JSON.stringify(approved)}\n`,
@@ -263,6 +304,7 @@ async function cli(env) {
     env.CLOUDFLARE_ACCESS_WRITE_TOKEN,
     {
       confirmMain,
+      note,
       save: (capsule) => writeFile(path, capsule, { flag: "wx", mode: 0o600 }),
       sealed: command === "--put" ? await readFile(path) : undefined,
     },
@@ -270,12 +312,15 @@ async function cli(env) {
 }
 
 if (import.meta.main) {
+  let phase = "SETUP";
   try {
-    const result = await cli(process.env);
+    const result = await cli(process.env, (name) => {
+      phase = name;
+    });
     console.log(result);
     process.exitCode = result.startsWith("MATCH:") ? 0 : 1;
   } catch {
-    console.log("STOP: APP_PROBE_CHECK_FAILED");
+    console.log(`STOP: APP_PROBE_${phase}`);
     process.exitCode = 1;
   }
 }
