@@ -100,6 +100,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: ${{ inputs.mode == 'app-apply' && '0' || '1' }}
           sparse-checkout: infra/access
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
