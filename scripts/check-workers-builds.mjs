@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import declaration from "../workers-builds.json" with { type: "json" };
 
@@ -60,6 +61,7 @@ export async function check(
   apply = false,
   loadBaseline = pushBaseline,
   config = declaration,
+  proposal,
 ) {
   const unknown = (reason) => ({
     code: 2,
@@ -67,6 +69,11 @@ export async function check(
   });
   if (!validDeclaration(config) || !config.expected)
     return unknown("missing or invalid declaration");
+  if (
+    proposal !== undefined &&
+    (apply || !validDeclaration(proposal) || !proposal.expected)
+  )
+    return unknown("invalid proposal");
   const httpError = (status) =>
     unknown(
       Number.isInteger(status) && status >= 100 && status <= 599
@@ -132,7 +139,11 @@ export async function check(
       const actual = matches[0][field];
       if (!valid(expected, type) || !valid(actual, type))
         return unknown("invalid response or configuration");
-      if (!isDeepStrictEqual(expected, actual)) {
+      if (
+        !isDeepStrictEqual(expected, actual) &&
+        (proposal === undefined ||
+          !isDeepStrictEqual(proposal.expected[field], actual))
+      ) {
         if (apply && !isDeepStrictEqual(baseline.expected[field], actual))
           return unknown("unexpected drift");
         drift.push(field);
@@ -171,7 +182,13 @@ export async function check(
     }
     return drift.length
       ? { code: 1, message: `drift: ${drift.join(", ")}` }
-      : { code: 0, message: "match: 8 fields" };
+      : {
+          code: 0,
+          message:
+            proposal === undefined
+              ? "match: 8 fields"
+              : "no undeclared drift: 8 fields",
+        };
   } catch (error) {
     if (error?.name === "TimeoutError") return unknown("timeout");
     if (error instanceof SyntaxError) return unknown("invalid JSON");
@@ -179,12 +196,22 @@ export async function check(
   }
 }
 
+async function cli(args) {
+  if (args.length === 0 || (args.length === 1 && args[0] === "--apply"))
+    return check(process.env, fetch, args[0] === "--apply");
+  if (args.length === 2 && args[0] === "--proposal") {
+    try {
+      const proposal = JSON.parse(readFileSync(args[1], "utf8"));
+      return check(process.env, fetch, false, undefined, declaration, proposal);
+    } catch {
+      return { code: 2, message: "indeterminate: proposal unreadable" };
+    }
+  }
+  return { code: 2, message: "invalid arguments" };
+}
+
 if (import.meta.main) {
-  const { code, message } =
-    process.argv.length === 2 ||
-    (process.argv.length === 3 && process.argv[2] === "--apply")
-      ? await check(process.env, fetch, process.argv[2] === "--apply")
-      : { code: 2, message: "invalid arguments" };
+  const { code, message } = await cli(process.argv.slice(2));
   console.log(message);
   process.exitCode = code;
 }
