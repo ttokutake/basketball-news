@@ -4,6 +4,7 @@ import { appDurationPlan, appIntent } from "./application-intent.mjs";
 import {
   applicationPayload,
   applicationSnapshot,
+  workerDurationPayload,
   workerPreserveDraft,
 } from "./application-payload.mjs";
 import template from "./expected.example.json" with { type: "json" };
@@ -321,12 +322,43 @@ export async function audit(
         seconds(policy.session_duration) !== seconds(desiredPolicyDuration))
     )
       return "STOP: policy session duration drift";
+    const domainlessWorker =
+      !Object.hasOwn(app, "domain") && !Object.hasOwn(listed, "domain");
+    if (!initial && planApp && domainlessWorker && appDuration !== "preserve") {
+      const result = appDurationPlan(appDuration, app.session_duration);
+      if (result.startsWith("STOP:")) return result;
+      let shape = "WORKER_PRECONDITION_FAILED";
+      const report = (reason) => {
+        shape = reason;
+      };
+      const verifiedDraft =
+        result === "PLAN: APP_SHORTEN_ONLY"
+          ? workerDurationPayload(
+              appDuration,
+              listed,
+              app,
+              e,
+              account,
+              policy,
+              report,
+            )
+          : workerPreserveDraft(
+              listed,
+              app,
+              { ...e, session_duration: app.session_duration },
+              account,
+              policy,
+              report,
+            );
+      // This branch is always read-only. Never issue the same-value writer's
+      // approval or callback for a prospective change in session duration.
+      return verifiedDraft ? result : `STOP: APP_PAYLOAD_UNPROVEN_${shape}`;
+    }
     const workerMode =
       !initial &&
       (planApp || recordAppShape) &&
       appDuration === "preserve" &&
-      !Object.hasOwn(app, "domain") &&
-      !Object.hasOwn(listed, "domain");
+      domainlessWorker;
     if (workerMode) {
       let shape = "WORKER_PRECONDITION_FAILED";
       const draft = workerPreserveDraft(
