@@ -29,6 +29,14 @@ import {
   stageBackup,
   stageShortening,
 } from "./preserve.mjs";
+import {
+  applyAccess,
+  googleSelector,
+  migrationDeclaration,
+  planAccess,
+  stageAccess,
+  threeWay,
+} from "./reconcile.mjs";
 import { lookup, verified } from "./worker.mjs";
 
 const id = (n) => `00000000-0000-4000-8000-00000000000${n}`;
@@ -2920,4 +2928,279 @@ test("writer rehearsal identifies forbidden inventory without sending a PUT", as
     "INVENTORY",
     "INVENTORY_READ_FORBIDDEN",
   ]);
+});
+
+async function reconcileFixture() {
+  const f = await bound();
+  const hostname = "basketball-news.tadatoshi-tokutake.workers.dev";
+  f.expected.hostname = hostname;
+  f.app.session_duration = "24h";
+  f.policy.session_duration = "24h";
+  f.policy.connection_rules = {
+    rdp: { allowed_clipboard_local_to_remote_formats: ["text"] },
+  };
+  const requests = [];
+  const env = {
+    ...f.env,
+    GITHUB_REPOSITORY: "ttokutake/basketball-news",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_EVENT_NAME: "push",
+    GITHUB_BEFORE: "d".repeat(40),
+    GITHUB_REPOSITORY_ID: "1488747351",
+    ACCESS_GOOGLE_IDP_SELECTOR: googleSelector(f.env.ACCESS_ACCOUNT_ID, id(3)),
+    CLOUDFLARE_API_TOKEN: "fake-example-cloudflare-secret-at-least-24",
+  };
+  async function request(url, options = {}) {
+    requests.push([url, options.method ?? "GET"]);
+    const u = new URL(url);
+    if (u.hostname === hostname) {
+      assert.equal(options.redirect, "manual");
+      return {
+        status: 302,
+        headers: new Headers({
+          location:
+            "https://example.cloudflareaccess.com/cdn-cgi/access/login/check",
+        }),
+      };
+    }
+    assert.equal(
+      options.headers.Authorization,
+      `Bearer ${env.CLOUDFLARE_API_TOKEN}`,
+    );
+    let value;
+    if (u.pathname.endsWith("/workers/workers/basketball-news")) {
+      value = {
+        ...metadata,
+        subdomain: { enabled: true, url: `https://${hostname}` },
+      };
+    } else if (u.pathname.endsWith("/access/apps")) value = f.apps;
+    else if (u.pathname.endsWith(`/apps/${id(1)}`)) value = f.app;
+    else if (u.pathname.endsWith(`/policies/${id(2)}`)) value = f.policy;
+    else assert.fail("unexpected endpoint");
+    if (options.method === "PUT") {
+      const patch = JSON.parse(options.body);
+      assert.ok(!("uid" in patch) && !("id" in patch));
+      assert.equal(
+        value === f.policy
+          ? patch.require[0].login_method.id
+          : patch.allowed_idps[0],
+        id(3),
+      );
+      assert.equal(
+        value === f.policy
+          ? patch.connection_rules.rdp
+              .allowed_clipboard_local_to_remote_formats[0]
+          : patch.destinations[0].type,
+        value === f.policy ? "text" : "worker",
+      );
+      value.session_duration = patch.session_duration;
+    }
+    return {
+      status: 200,
+      json: () => ({
+        success: true,
+        errors: [],
+        result: structuredClone(value),
+        result_info: f.info,
+      }),
+    };
+  }
+  const baseline = {
+    version: 1,
+    worker: "basketball-news",
+    path: "/",
+    admission: "owner-google-only",
+    precedence: 1,
+    auto_redirect: true,
+    app_hours: 24,
+    policy_hours: 24,
+  };
+  const raw = (d) => `${JSON.stringify(d, null, 2)}\n`;
+  return { ...f, env, requests, request, baseline, raw };
+}
+
+test("Access PR accepts an allowed change's base or proposed value; all other fields must equal base", async () => {
+  const { baseline: b } = await reconcileFixture();
+  const d = { ...b, app_hours: 12 };
+  assert.equal(threeWay(b, d, b).field, "app_hours");
+  assert.equal(threeWay(b, d, d).status, "MATCH: DECLARED");
+  assert.equal(
+    threeWay(b, d, { ...b, app_hours: 13 }).status,
+    "STOP: BASE_DRIFT",
+  );
+  assert.equal(
+    threeWay(b, d, { ...d, policy_hours: 12 }).status,
+    "STOP: BASE_DRIFT",
+  );
+  assert.equal(
+    threeWay(b, d, { ...d, auto_redirect: false }).status,
+    "STOP: ACCESS_CONDITION_DRIFT",
+  );
+  assert.equal(
+    threeWay(b, { ...d, policy_hours: 12 }, b).status,
+    "STOP: MULTI_TARGET",
+  );
+  assert.equal(
+    threeWay(b, { ...d, app_hours: 48 }, b).status,
+    "STOP: DURATION_WIDENING",
+  );
+});
+
+test("migration exports only human-reviewable desired values and needs the legacy private baseline", async () => {
+  const f = await reconcileFixture();
+  await assert.rejects(migrationDeclaration(f.env, f.request));
+  delete f.env.WORKER_PROOF;
+  f.env.ACCESS_EXPECTED_JSON = JSON.stringify(f.expected);
+  const { declaration, selector } = await migrationDeclaration(
+    f.env,
+    f.request,
+  );
+  assert.equal(selector, f.env.ACCESS_GOOGLE_IDP_SELECTOR);
+  assert.deepEqual(declaration, f.baseline);
+  const output = f.raw(declaration);
+  for (const hidden of [
+    f.env.ACCESS_OWNER_EMAIL,
+    id(1),
+    id(2),
+    id(3),
+    f.env.CLOUDFLARE_API_TOKEN,
+  ])
+    assert.ok(!output.includes(hidden));
+  assert.ok(f.requests.every(([, method]) => method === "GET"));
+});
+
+test("migration uses the separately verified Worker proof with an Access-only token", async () => {
+  const f = await reconcileFixture();
+  const { proof } = await lookup(
+    {
+      ...f.env,
+      CLOUDFLARE_ACCOUNT_ID: f.env.ACCESS_ACCOUNT_ID,
+      CLOUDFLARE_BUILDS_READ_TOKEN: f.env.CLOUDFLARE_API_TOKEN,
+    },
+    f.request,
+  );
+  f.env.ACCESS_EXPECTED_JSON = JSON.stringify(f.expected);
+  f.env.WORKER_PROOF = proof;
+  const accessOnly = (url, options) => {
+    assert.ok(!new URL(url).pathname.includes("/workers/workers/"));
+    return f.request(url, options);
+  };
+  assert.deepEqual(
+    (await migrationDeclaration(f.env, accessOnly)).declaration,
+    f.baseline,
+  );
+  f.env.WORKER_PROOF = "f".repeat(64);
+  await assert.rejects(migrationDeclaration(f.env, accessOnly));
+});
+
+test("protected pure three-way plan retires ACCESS_EXPECTED_JSON and applies one verified field", async () => {
+  for (const field of ["app_hours", "policy_hours"]) {
+    const f = await reconcileFixture();
+    const base = f.raw(f.baseline);
+    const desired = f.raw({ ...f.baseline, [field]: 12 });
+    const planned = await planAccess(f.env, base, desired, f.request);
+    assert.equal(planned.status, "PLAN: DURATION_CHANGE");
+    assert.ok(f.requests.every(([, method]) => method === "GET"));
+    const saved = await stageAccess(f.env, base, desired, {
+      reference: planned.reference,
+      request: f.request,
+    });
+    const result = await applyAccess(f.env, base, desired, {
+      reference: planned.reference,
+      request: f.request,
+      confirmMain: async () => {},
+      capsule: saved,
+    });
+    assert.equal(result, "MATCH: ACCESS_DECLARED_APPLIED");
+    assert.equal(f.requests.filter(([, method]) => method === "PUT").length, 1);
+    assert.ok(Buffer.isBuffer(saved));
+    assert.ok(!saved.includes(f.env.ACCESS_OWNER_EMAIL));
+    assert.equal(
+      (await planAccess(f.env, base, desired, f.request)).status,
+      "MATCH: DECLARED",
+    );
+  }
+});
+
+test("redirection, IdP, stale state, a different unmanaged lifetime and no authority cannot trigger a PUT", async () => {
+  const f = await reconcileFixture();
+  const base = f.raw(f.baseline);
+  const desired = f.raw({ ...f.baseline, app_hours: 12 });
+  const planned = await planAccess(f.env, base, desired, f.request);
+  const opts = {
+    capsule: await stageAccess(f.env, base, desired, {
+      reference: planned.reference,
+      request: f.request,
+    }),
+    reference: planned.reference,
+    request: f.request,
+    confirmMain: async () => {},
+  };
+  for (const event of [
+    "pull_request",
+    "workflow_run",
+    "schedule",
+    "workflow_dispatch",
+  ]) {
+    assert.equal(
+      await applyAccess(
+        { ...f.env, GITHUB_EVENT_NAME: event },
+        base,
+        desired,
+        opts,
+      ),
+      "STOP: ACCESS_WRITE_PREFLIGHT",
+    );
+  }
+  assert.equal(
+    (
+      await planAccess(
+        { ...f.env, ACCESS_GOOGLE_IDP_SELECTOR: "f".repeat(64) },
+        base,
+        desired,
+        f.request,
+      )
+    ).status,
+    "STOP: ACCESS_SCOPE_OR_SCHEMA",
+  );
+  const tampered = Buffer.from(opts.capsule);
+  tampered[100] ^= 1;
+  assert.equal(
+    await applyAccess(f.env, base, desired, { ...opts, capsule: tampered }),
+    "STOP: ACCESS_WRITE_PREFLIGHT",
+  );
+  assert.equal(
+    await applyAccess({ ...f.env, GITHUB_RUN_ID: "888" }, base, desired, opts),
+    "STOP: ACCESS_WRITE_PREFLIGHT",
+  );
+  f.policy.session_duration = "13h";
+  assert.equal(
+    await applyAccess(f.env, base, desired, opts),
+    "STOP: BASE_DRIFT",
+  );
+  assert.ok(f.requests.every(([, method]) => method === "GET"));
+});
+
+test("an uncertain response is followed by GET only, with no blind retry", async () => {
+  const f = await reconcileFixture();
+  const base = f.raw(f.baseline);
+  const desired = f.raw({ ...f.baseline, policy_hours: 12 });
+  const planned = await planAccess(f.env, base, desired, f.request);
+  const request = async (url, options) => {
+    const observed = await f.request(url, options);
+    if (options?.method === "PUT") throw new Error();
+    return observed;
+  };
+  const result = await applyAccess(f.env, base, desired, {
+    reference: planned.reference,
+    request,
+    confirmMain: async () => {},
+    capsule: await stageAccess(f.env, base, desired, {
+      reference: planned.reference,
+      request: f.request,
+    }),
+  });
+  assert.equal(result, "STOP: WRITE_UNCERTAIN_STATE_MATCHES");
+  assert.equal(f.requests.filter(([, method]) => method === "PUT").length, 1);
 });
