@@ -122,7 +122,7 @@ function omitDuration({ session_duration: _, ...rest }) {
   return rest;
 }
 
-async function observe(env, declaration, request, { legacy = false } = {}) {
+async function observe(env, declaration, request, { legacy = false, members }) {
   const account = env.ACCESS_ACCOUNT_ID;
   const token = env.CLOUDFLARE_API_TOKEN;
   const meta =
@@ -141,7 +141,7 @@ async function observe(env, declaration, request, { legacy = false } = {}) {
           request,
         );
   checked(meta.host === host);
-  const members = legacy ? null : policyMembers(env);
+
   const configured = legacy
     ? undefined
     : {
@@ -240,31 +240,35 @@ function credentials(env) {
   );
 }
 
+function declarations(env, baseRaw, desiredRaw) {
+  const base = accessDeclaration(baseRaw);
+  const desired = accessDeclaration(desiredRaw);
+  return { base, desired, members: policyMembers(env, base, desired) };
+}
+
 export async function planAccess(env, baseRaw, desiredRaw, request = fetch) {
   try {
     checked(credentials(env));
-    const base = accessDeclaration(baseRaw);
-    const desired = accessDeclaration(desiredRaw);
-    policyMembers(env).write(desired.email_aliases);
-    const live = await observe(env, base, request);
+    const { base, desired, members } = declarations(env, baseRaw, desiredRaw);
+    const live = await observe(env, base, request, { members });
     const plan = threeWay(base, desired, live.actual);
     if (!plan.field) return plan;
     return {
       ...plan,
-      reference: planReference(env, base, desired, live),
+      reference: planReference(env, base, desired, members, live),
     };
   } catch {
     return { status: "STOP: ACCESS_SCOPE_OR_SCHEMA" };
   }
 }
 
-function planReference(env, base, desired, live) {
+function planReference(env, base, desired, members, live) {
   return hash([
     env.GITHUB_SHA,
     env.GITHUB_BEFORE ?? null,
     base,
     desired,
-    policyMembers(env).write(desired.email_aliases),
+    members.write(desired.email_aliases),
     live.before,
   ]);
 }
@@ -300,11 +304,13 @@ export async function stageAccess(
   { reference, request = fetch } = {},
 ) {
   protectedPush(env, reference);
-  const base = accessDeclaration(baseRaw);
-  const desired = accessDeclaration(desiredRaw);
-  const state = await observe(env, base, request);
+  const { base, desired, members } = declarations(env, baseRaw, desiredRaw);
+  const state = await observe(env, base, request, { members });
   const plan = threeWay(base, desired, state.actual);
-  checked(plan.field && reference === planReference(env, base, desired, state));
+  checked(
+    plan.field &&
+      reference === planReference(env, base, desired, members, state),
+  );
   await denied(request);
   return backup(
     rollbackScope(env, state),
@@ -323,12 +329,11 @@ export async function applyAccess(
   try {
     protectedPush(env, reference);
     checked(typeof confirmMain === "function" && Buffer.isBuffer(capsule));
-    const base = accessDeclaration(baseRaw);
-    const desired = accessDeclaration(desiredRaw);
-    const first = await observe(env, base, request);
+    const { base, desired, members } = declarations(env, baseRaw, desiredRaw);
+    const first = await observe(env, base, request, { members });
     const plan = threeWay(base, desired, first.actual);
     if (!plan.field) return plan.status;
-    checked(reference === planReference(env, base, desired, first));
+    checked(reference === planReference(env, base, desired, members, first));
     await denied(request);
     // The runner uploads the encrypted capsule before invoking this step.
     checked(
@@ -341,7 +346,7 @@ export async function applyAccess(
         backupState(first, plan.field, reference),
       ),
     );
-    const last = await observe(env, base, request);
+    const last = await observe(env, base, request, { members });
     checked(last.before === first.before);
     await confirmMain();
     const app = plan.field === "app_hours";
@@ -349,7 +354,7 @@ export async function applyAccess(
     const body = {
       ...(app ? last.appBody : last.policyBody),
       ...(plan.field === "email_aliases"
-        ? { include: policyMembers(env).write(desired.email_aliases) }
+        ? { include: members.write(desired.email_aliases) }
         : { session_duration: `${desired[plan.field]}h` }),
     };
     attempted = true;
@@ -379,7 +384,7 @@ export async function applyAccess(
     } catch {
       // The request may already have been committed. Only read from here.
     }
-    const observed = await observe(env, desired, request);
+    const observed = await observe(env, desired, request, { members });
     const confirmed =
       equal(observed.actual, desired) && observed.fixed === first.fixed;
     await denied(request);

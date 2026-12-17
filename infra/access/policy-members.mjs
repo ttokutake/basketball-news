@@ -15,28 +15,36 @@ export function validMembers(names) {
   );
 }
 
-export function policyMembers(env) {
-  const extra = JSON.parse(env.ACCESS_ALLOWED_EMAILS_JSON || "{}");
-  checked(extra && typeof extra === "object" && !Array.isArray(extra));
-  const entries = Object.entries(extra);
-  checked(entries.length <= 7 && !Object.hasOwn(extra, "owner"));
+export function policyMembers(env, base, desired) {
+  const aliases = [...base.email_aliases, ...desired.email_aliases];
+  // Pairs preserve duplicate aliases for validation. A JSON object would
+  // silently keep only the last value for a repeated key.
+  const entries = aliases.some((name) => name !== "owner")
+    ? JSON.parse(env.ACCESS_ALLOWED_EMAILS_JSON)
+    : [];
+  checked(Array.isArray(entries) && entries.length <= 7);
   entries.push(["owner", env.ACCESS_OWNER_EMAIL]);
-  checked(
-    entries.every(
-      ([name, address]) =>
+  const byName = new Map();
+  const byEmail = new Map();
+  const seen = new Set();
+  for (const pair of entries) {
+    checked(Array.isArray(pair) && pair.length === 2);
+    const [name, address] = pair;
+    checked(
+      typeof name === "string" &&
         alias.test(name) &&
+        !byName.has(name) &&
         typeof address === "string" &&
         address.length <= 254 &&
-        email.test(address),
-    ),
-  );
-  const byName = new Map(
-    entries.map(([name, address]) => [name, address.toLowerCase()]),
-  );
-  const byEmail = new Map(
-    [...byName].map(([name, address]) => [address, name]),
-  );
-  checked(byName.size === byEmail.size);
+        email.test(address) &&
+        !seen.has(address.toLowerCase()),
+    );
+    // Reject case-only collisions, but never fold an address for lookup or PUT.
+    seen.add(address.toLowerCase());
+    byName.set(name, address);
+    byEmail.set(address, name);
+  }
+  checked(aliases.every((name) => byName.has(name)));
   return {
     read(rules) {
       if (!Array.isArray(rules)) return null;
@@ -51,7 +59,7 @@ export function policyMembers(env) {
           !email.test(address)
         )
           return null;
-        const name = byEmail.get(address.toLowerCase());
+        const name = byEmail.get(address);
         if (!name) return null;
         names.push(name);
       }
