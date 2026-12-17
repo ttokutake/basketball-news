@@ -3,7 +3,12 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { workerPreserveDraft } from "./application-payload.mjs";
 import { auditDeclared } from "./audit.mjs";
-import { backup, checked, restoreBody } from "./preserve.mjs";
+import {
+  backup,
+  checked,
+  policyDurationReadiness,
+  restoreBody,
+} from "./preserve.mjs";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const hex = (s, n) =>
@@ -267,6 +272,7 @@ async function cli(env, note) {
     note("MAIN");
     await confirmMain();
     let approved;
+    let policyReadiness;
     note("READ_PRECHECK");
     const result = await auditDeclared(
       { ...env, ACCESS_MODE: "app-plan" },
@@ -281,6 +287,13 @@ async function cli(env, note) {
           value.payload,
           value.expected,
         );
+        if (rehearsal) {
+          policyReadiness = policyDurationReadiness(
+            { account: value.account, policy: value.policy.id },
+            value.policy,
+            env.CLOUDFLARE_ACCESS_READ_TOKEN,
+          );
+        }
       },
     );
     if (!approved)
@@ -295,6 +308,7 @@ async function cli(env, note) {
         save: async (capsule) => capsule.fill(0),
         note,
       });
+      console.log(`POLICY DURATION PREFLIGHT: ${policyReadiness}`);
       return "MATCH: APP_READ_REHEARSAL";
     }
     await writeFile(

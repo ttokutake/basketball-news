@@ -12,6 +12,7 @@ import { intent } from "./policy-intent.mjs";
 import {
   backup,
   fingerprint,
+  policyDurationReadiness,
   preserve,
   preserveIntent,
   recoverShortening,
@@ -1319,6 +1320,45 @@ function preservedPolicy() {
     },
   };
 }
+test("policy duration rehearsal shows only viable fixed choices with no network", () => {
+  const policy = preservedPolicy();
+  const original = structuredClone(policy);
+  for (const [current, result] of [
+    ["720h", "SHORTEN_24H_OR_12H"],
+    ["24h", "SHORTEN_12H"],
+    ["18h", "SHORTEN_12H"],
+    ["12h", "NO_SHORTER_OPTION"],
+    ["4h", "NO_SHORTER_OPTION"],
+    ["inherit", "UNPROVEN"],
+  ]) {
+    assert.equal(
+      policyDurationReadiness(
+        hypotheticalScope,
+        { ...policy, session_duration: current },
+        mockToken,
+      ),
+      result,
+    );
+  }
+  assert.deepEqual(policy, original);
+  assert.equal(
+    policyDurationReadiness(
+      { ...hypotheticalScope, policy: id(8) },
+      policy,
+      mockToken,
+    ),
+    "UNPROVEN",
+  );
+  assert.equal(
+    policyDurationReadiness(
+      hypotheticalScope,
+      { ...policy, connection_rules: { rdp: { unknown: true } } },
+      mockToken,
+    ),
+    "UNPROVEN",
+  );
+});
+
 function cloudMock(responses, trace) {
   return async (url, opts) => {
     assert.equal(
