@@ -1104,7 +1104,7 @@ test("incomplete metadata, app drift and cross-target attempts never produce a p
       f.policy.unreviewed = true;
     },
     (f) => {
-      f.policy.connection_rules = {};
+      f.policy.connection_rules = { rdp: { unknown: "fixture" } };
     },
     (f) => {
       f.policy.app_count = 2;
@@ -1218,8 +1218,8 @@ test("a matching UID is only metadata on the already verified target", async () 
       app.policies[0].uid = policy.id;
       apps[0].policies[0].uid = policy.id;
       policy.connection_rules = { rdp: {} };
-    }, "preserve"),
-    "STOP: OTHER_CONTROLS CONNECTION_RULES_SCHEMA_MATCH",
+    }),
+    "PLAN: SHORTEN_ONLY",
   );
   assert.equal(
     await preview(({ policy }) => {
@@ -1262,7 +1262,7 @@ test("malformed UID, wrong binding and unverified canonical IDs never allow a pl
   );
 });
 
-test("documented connection rules are identified without assuming preservation", async () => {
+test("documented connection rules can be preserved in a duration-only plan", async () => {
   for (const value of [
     {},
     { rdp: {} },
@@ -1277,8 +1277,8 @@ test("documented connection rules are identified without assuming preservation",
     assert.equal(
       await preview(({ policy }) => {
         policy.connection_rules = value;
-      }, "preserve"),
-      "STOP: OTHER_CONTROLS CONNECTION_RULES_SCHEMA_MATCH",
+      }),
+      "PLAN: SHORTEN_ONLY",
     );
 });
 
@@ -1313,7 +1313,7 @@ test("unfamiliar connection rules and conflicting bindings stop without key or v
         rdp: { allowed_clipboard_local_to_remote_formats: [] },
       };
     }, "preserve"),
-    "STOP: OTHER_CONTROLS CONNECTION_RULES_SCHEMA_MATCH BINDING_MISMATCH",
+    "STOP: BINDING_MISMATCH",
   );
 });
 
