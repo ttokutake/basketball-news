@@ -340,6 +340,55 @@ export function shorteningFingerprint(scope, policy, duration) {
   };
 }
 
+function sealShortening(scope, token, plan) {
+  return backup(scope, token, {
+    version: "shorten-only/v1",
+    full: plan.full,
+    original: plan.original,
+    before: plan.before,
+    after: plan.after,
+    issued: Date.now(),
+  });
+}
+
+// Invoked with an already audited policy from the read-only app rehearsal.
+// Never calls the API, emits a fingerprint, or writes a recovery artifact.
+export function policyDurationReadiness(scope, policy, token) {
+  try {
+    inspect(scope, policy);
+    const current = sessionMilliseconds(policy.session_duration);
+    const choices = ["24h", "12h"].filter(
+      (duration) => sessionMilliseconds(duration) < current,
+    );
+    for (const duration of choices) {
+      const plan = shorteningFingerprint(scope, policy, duration);
+      const capsule = sealShortening(scope, token, plan);
+      try {
+        const restored = shortenedBackup(scope, token, capsule);
+        checked(
+          restored.full === plan.full &&
+            restored.before === plan.before &&
+            restored.after === plan.after &&
+            equal(restored.original, plan.original) &&
+            equal(
+              { ...restored.original, session_duration: duration },
+              plan.body,
+            ),
+        );
+      } finally {
+        capsule.fill(0);
+      }
+    }
+    return choices.length === 2
+      ? "SHORTEN_24H_OR_12H"
+      : choices.length === 1
+        ? "SHORTEN_12H"
+        : "NO_SHORTER_OPTION";
+  } catch {
+    return "UNPROVEN";
+  }
+}
+
 export async function stageShortening(
   scope,
   token,
@@ -354,14 +403,7 @@ export async function stageShortening(
     duration,
   );
   checked(plan.full === full);
-  return backup(scope, token, {
-    version: "shorten-only/v1",
-    full,
-    original: plan.original,
-    before: plan.before,
-    after: plan.after,
-    issued: Date.now(),
-  });
+  return sealShortening(scope, token, plan);
 }
 
 function shortenedBackup(scope, token, capsule, time = Date.now()) {
