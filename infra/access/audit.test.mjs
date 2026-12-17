@@ -5,7 +5,12 @@ import {
   workerDurationPayload,
   workerPreserveDraft,
 } from "./application-payload.mjs";
-import { appProbe, draftReference } from "./application-preserve.mjs";
+import {
+  appProbe,
+  draftReference,
+  recoverAppDuration,
+  verifyTrialSource,
+} from "./application-preserve.mjs";
 import { audit, auditDeclared as auditWithDeclarations } from "./audit.mjs";
 import { auditForPolicy, checkRecoverySource, plan, select } from "./plan.mjs";
 import { intent } from "./policy-intent.mjs";
@@ -2301,12 +2306,97 @@ test("Worker duration trial checks the scoped change and restores the original i
     } else if (scenario === "restore-not-applied") {
       assert.equal(result, "STOP: APP_TRIAL_RESTORE_NOT_VERIFIED");
       assert.deepEqual(operations, ["12h", "24h"]);
+      let restoreTries = 0;
+      const recoverRequest = async (url, options) => {
+        if (options.method === "PUT") {
+          const body = JSON.parse(options.body);
+          assert.deepEqual(body, original);
+          restoreTries++;
+          app.session_duration = body.session_duration;
+        }
+        // The fixture's original runner could not restore; the recovery runner can.
+        return request(url, options);
+      };
+      const recover = (source, capsule = sealed, key = "fixture-token") =>
+        recoverAppDuration(ref.account, source, key, capsule, {
+          request: recoverRequest,
+          confirmMain: () => {},
+        });
+      await assert.rejects(() => recover({ ...trial, run: "124" }));
+      await assert.rejects(() => recover(trial, Buffer.alloc(sealed.length)));
+      await assert.rejects(() => recover(trial, sealed, "wrong-token"));
+      app.allowed_idps = [id(9)];
+      await assert.rejects(() => recover(trial));
+      app.allowed_idps = structuredClone(f.app.allowed_idps);
+      assert.equal(restoreTries, 0);
+      assert.equal(
+        await recover(trial),
+        "MATCH: APP_TRIAL_RECOVERED_AND_VERIFIED",
+      );
+      assert.equal(app.session_duration, original.session_duration);
+      assert.equal(await recover(trial), "MATCH: APP_TRIAL_ALREADY_RESTORED");
+      assert.equal(restoreTries, 1);
     } else {
       assert.equal(result, "MATCH: APP_TRIAL_SHORTENED_AND_RESTORED");
       assert.deepEqual(operations, ["12h", "24h"]);
       assert.deepEqual(state.slice(-2), ["720m", "24h"]);
     }
   }
+});
+
+test("app trial recovery verifies the originating protected run and its encrypted artifact", async () => {
+  const sha = "a".repeat(40);
+  const run = {
+    id: 123,
+    status: "completed",
+    conclusion: "cancelled",
+    run_attempt: 1,
+    path: ".github/workflows/access-read.yml",
+    event: "workflow_dispatch",
+    head_sha: sha,
+    head_branch: "main",
+    actor: { id: 8026028 },
+    triggering_actor: { id: 8026028 },
+    repository: { id: 1488747351 },
+    head_repository: { id: 1488747351 },
+  };
+  const artifact = {
+    name: "access-app-trial-original",
+    expired: false,
+    size_in_bytes: 8220,
+  };
+  const request =
+    (a = run, b = artifact) =>
+    async (url, options) => {
+      assert.equal(options.redirect, "error");
+      const isArtifact = url.endsWith("/artifacts");
+      return Response.json(isArtifact ? { total_count: 1, artifacts: [b] } : a);
+    };
+  await verifyTrialSource("123", sha, "fixture-token", request());
+  await assert.rejects(() =>
+    verifyTrialSource(
+      "123",
+      sha,
+      "fixture-token",
+      request({ ...run, run_attempt: 2 }),
+    ),
+  );
+  await assert.rejects(() =>
+    verifyTrialSource(
+      "123",
+      sha,
+      "fixture-token",
+      request({ ...run, head_sha: "b".repeat(40) }),
+    ),
+  );
+  await assert.rejects(() =>
+    verifyTrialSource(
+      "123",
+      sha,
+      "fixture-token",
+      request(run, { ...artifact, name: "access-app-rollback-sealed" }),
+    ),
+  );
 });
 
 test("Worker app probe backs up, writes once, and confirms unchanged Access", async () => {

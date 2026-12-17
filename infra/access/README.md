@@ -131,3 +131,9 @@ Access コードの保護 main への反映後、読み取りリハーサルの 
 アプリの更新専用に、既存の GitHub Environment `cloudflare-access-production` に `CLOUDFLARE_ACCESS_APP_WRITE_TOKEN` を登録します。対象 Cloudflare アカウントに限定した短命トークンに、[Access: Apps の Edit と Access: Apps and Policies の Read](https://developers.cloudflare.com/fundamentals/api/reference/permissions/) を付けます。後者は更新の前後でアプリと再利用ポリシーを読み戻すためです。ポリシー更新用の `CLOUDFLARE_ACCESS_WRITE_TOKEN` とは別で、既存のシークレットを上書きしません。自動照合は既存の読み取り用トークンのままです。
 
 書き込みの前後で匿名の画面・APIが Access に転送されることを確認し、書き込み後に設定を読み戻します。API が拒否した場合は、設定と保護の一致を確認できたときだけ、固定の結果に HTTP ステータスを添えます。API がタイムアウトしても再送しません。直前の証跡は既存方式の暗号化で1日だけ保管します。自動復元や Google ログイン実機の確認は行いません。
+
+### Worker アプリ期限の一時試験と復元
+
+- **Access read-only comparison** の新規実行で、保護された `main`、`app-duration-trial`、確認チェックを選ぶ。revision・source_run は空欄にする。既存の構成と期限が基準に一致し、12時間への短縮になる場合に限る。本人による承認を得てから起動する。この試験は `application.json` の平常時の宣言を変更しない。
+- 書き込み前に、既存の `cloudflare-access-production` の短命 `CLOUDFLARE_ACCESS_APP_WRITE_TOKEN` で元の本文を暗号化して保存する。試験は本体期限だけを変更し、APIで12時間を読んだら同じ実行の中で元の値に戻す。再利用ポリシー、Google IdP、Worker の紐付けは維持する。成功は `MATCH: APP_TRIAL_SHORTENED_AND_RESTORED`。自分でログインして動作を試す必要はない。
+- 中断した場合は新しい試験を起動し直さない。同じ main コミット、同じ未失効トークンで、バックアップ作成から30分以内に `app-duration-recover` と元の試験の `source_run` を指定する（revision は空欄）。復元前に、試験時と同じ対象・ポリシー・認証設定かを読み取って確認する。元に戻っていれば書き込まない。復元が拒否された場合は別の設定を上書きせず、対象アプリの期限だけを管理者が確認する。
