@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { workerPreserveDraft } from "./application-payload.mjs";
+import {
+  workerDurationPayload,
+  workerPreserveDraft,
+} from "./application-payload.mjs";
 import { auditDeclared } from "./audit.mjs";
+import { seconds } from "./policy-intent.mjs";
 import {
   backup,
   checked,
@@ -117,10 +121,86 @@ export async function denied(request) {
     );
   }
 }
+function trialScope(ref, trial) {
+  checked(
+    trial &&
+      hex(trial.sha, 40) &&
+      typeof trial.run === "string" &&
+      /^[1-9]\d{0,19}$/.test(trial.run) &&
+      ["24h", "12h"].includes(trial.duration),
+  );
+  return {
+    ...ref,
+    trial: { sha: trial.sha, run: trial.run, duration: trial.duration },
+  };
+}
+
+async function runDurationTrial(
+  call,
+  appPath,
+  policyPath,
+  state,
+  plan,
+  ref,
+  verifyAccess,
+  note,
+) {
+  const before = seconds(state.app.session_duration);
+  const after = seconds(plan.apply.session_duration);
+  const verified = async (duration) => {
+    const app = await call(appPath);
+    const policy = await call(policyPath);
+    return (
+      seconds(app.session_duration) === duration &&
+      stamp({
+        app: {
+          ...stableApp(app),
+          session_duration: state.app.session_duration,
+        },
+        policy,
+      }) === ref.stable
+    );
+  };
+  const putOnce = async (body) => {
+    try {
+      await call(appPath, body);
+    } catch {
+      // Even on a rejected PUT, trust only the independent GET. Never retry a PUT.
+    }
+  };
+
+  note("TRIAL_APPLY");
+  await putOnce(plan.apply);
+  try {
+    if (!(await verified(after)))
+      return "STOP: APP_TRIAL_SHORTENING_NOT_VERIFIED";
+  } catch {
+    return "STOP: APP_TRIAL_READBACK_UNAVAILABLE";
+  }
+  // Restore only when the fresh GET proves the exact scoped and shortened
+  // state, not a concurrent, unrelated edit. Leave the sealed backup intact
+  // if the observed state is ambiguous or a runner is interrupted.
+  note("TRIAL_SHORTENED_READBACK");
+  await putOnce(plan.restore);
+  try {
+    if (!(await verified(before)))
+      return "STOP: APP_TRIAL_RESTORE_NOT_VERIFIED";
+  } catch {
+    return "STOP: APP_TRIAL_RESTORE_READBACK_UNAVAILABLE";
+  }
+  note("TRIAL_RESTORED_READBACK");
+  try {
+    await verifyAccess();
+  } catch {
+    return "STOP: APP_TRIAL_ACCESS_POSTCHECK_FAILED";
+  }
+  return "MATCH: APP_TRIAL_SHORTENED_AND_RESTORED";
+}
+
 export async function appProbe(
   approved,
   token,
-  { request = fetch, confirmMain, save, sealed, note = () => {} } = {},
+  { request = fetch, confirmMain, save, sealed, trial, note = () => {} } = {},
 ) {
   note("REFERENCE");
   const ref = reference(approved);
@@ -192,21 +272,46 @@ export async function appProbe(
     ref.account,
     policy,
   );
-  checked(payload && stamp({ app, policy, payload }) === ref.full);
+  const state = { app, policy, payload };
+  checked(payload && stamp(state) === ref.full);
+  const scope = trial === undefined ? ref : trialScope(ref, trial);
+  const trialPlan =
+    trial === undefined
+      ? undefined
+      : workerDurationPayload(
+          trial.duration,
+          listed,
+          app,
+          expected,
+          ref.account,
+          policy,
+        );
+  checked(trial === undefined || trialPlan);
   note("MAIN");
   await confirmMain();
   note("ACCESS_REDIRECT");
   await denied(request);
   if (sealed === undefined) {
     note("BACKUP");
-    await save(backup(ref, token, { app, policy, payload }));
+    await save(backup(scope, token, state));
     return "MATCH: APP_BACKUP_SEALED";
   }
   note("RESTORE_CHECK");
-  const before = restoreBody(ref, token, sealed);
+  const before = restoreBody(scope, token, sealed);
   checked(stamp(before) === ref.full);
   note("MAIN");
   await confirmMain();
+  if (trialPlan)
+    return runDurationTrial(
+      call,
+      appPath,
+      policyPath,
+      state,
+      trialPlan,
+      ref,
+      () => denied(request),
+      note,
+    );
   let accepted = false;
   try {
     const result = await call(appPath, payload);

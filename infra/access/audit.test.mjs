@@ -2188,6 +2188,127 @@ test("domainless Worker shortening changes only the app lifetime and plans with 
   assert.equal(approved, false);
 });
 
+test("Worker duration trial checks the scoped change and restores the original in one run", async () => {
+  for (const scenario of [
+    "normal",
+    "ambiguous-apply",
+    "unrelated-drift",
+    "restore-not-applied",
+    "wrong-run",
+    "no-backup",
+  ]) {
+    const f = await bound();
+    f.expected.hostname = "basketball-news.tadatoshi-tokutake.workers.dev";
+    const original = workerPreserveDraft(
+      f.app,
+      f.app,
+      f.expected,
+      f.env.ACCESS_ACCOUNT_ID,
+      f.policy,
+    );
+    const ref = draftReference(
+      f.env.ACCESS_ACCOUNT_ID,
+      f.app,
+      f.policy,
+      original,
+      f.expected,
+    );
+    const trial = { sha: "a".repeat(40), run: "123", duration: "12h" };
+    const app = structuredClone(f.app);
+    const operations = [];
+    const state = [];
+    let sealed;
+    const request = async (url, options) => {
+      const route = new URL(url);
+      if (route.hostname.endsWith(".workers.dev"))
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location:
+              "https://demo.cloudflareaccess.com/cdn-cgi/access/login/test",
+          },
+        });
+      if (route.pathname.endsWith("/apps"))
+        return Response.json({
+          success: true,
+          errors: [],
+          result: [app],
+          result_info: { page: 1, total_pages: 1, total_count: 1 },
+        });
+      const isApp = route.pathname.endsWith(`/apps/${app.id}`);
+      if (options.method === "PUT") {
+        assert.equal(isApp, true);
+        const body = JSON.parse(options.body);
+        assert.deepEqual(body, {
+          ...original,
+          session_duration: body.session_duration,
+        });
+        operations.push(body.session_duration);
+        if (!(scenario === "restore-not-applied" && operations.length === 2))
+          app.session_duration =
+            body.session_duration === "12h" ? "720m" : body.session_duration;
+        if (scenario === "unrelated-drift" && operations.length === 1)
+          app.allowed_idps = [id(9)];
+        if (scenario === "ambiguous-apply" && operations.length === 1)
+          throw Error("transport");
+      } else if (isApp) state.push(app.session_duration);
+      return Response.json({
+        success: true,
+        errors: [],
+        result: isApp ? app : f.policy,
+      });
+    };
+    const io = {
+      request,
+      confirmMain: () => {},
+      trial,
+      save: (value) => {
+        sealed = value;
+      },
+    };
+    if (scenario === "no-backup") {
+      await assert.rejects(() =>
+        appProbe(ref, "fixture-token", {
+          ...io,
+          save: () => {
+            throw Error("storage");
+          },
+        }),
+      );
+      assert.deepEqual(operations, []);
+      continue;
+    }
+    assert.equal(
+      await appProbe(ref, "fixture-token", io),
+      "MATCH: APP_BACKUP_SEALED",
+    );
+    assert.deepEqual(operations, []);
+    if (scenario === "wrong-run") {
+      await assert.rejects(() =>
+        appProbe(ref, "fixture-token", {
+          ...io,
+          trial: { ...trial, run: "124" },
+          sealed,
+        }),
+      );
+      assert.deepEqual(operations, []);
+      continue;
+    }
+    const result = await appProbe(ref, "fixture-token", { ...io, sealed });
+    if (scenario === "unrelated-drift") {
+      assert.equal(result, "STOP: APP_TRIAL_SHORTENING_NOT_VERIFIED");
+      assert.deepEqual(operations, ["12h"]);
+    } else if (scenario === "restore-not-applied") {
+      assert.equal(result, "STOP: APP_TRIAL_RESTORE_NOT_VERIFIED");
+      assert.deepEqual(operations, ["12h", "24h"]);
+    } else {
+      assert.equal(result, "MATCH: APP_TRIAL_SHORTENED_AND_RESTORED");
+      assert.deepEqual(operations, ["12h", "24h"]);
+      assert.deepEqual(state.slice(-2), ["720m", "24h"]);
+    }
+  }
+});
+
 test("Worker app probe backs up, writes once, and confirms unchanged Access", async () => {
   const f = await bound();
   f.expected.hostname = "basketball-news.tadatoshi-tokutake.workers.dev";
