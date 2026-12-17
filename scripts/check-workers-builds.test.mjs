@@ -396,3 +396,62 @@ test("only a protected main plan can forward the exact unmasked Worker tag", asy
     { tag, masked: true },
   );
 });
+
+for (const [name, live, code] of [
+  ["base stays valid while a proposal is pending", {}, 0],
+  [
+    "a web change declared by the PR is allowed",
+    { root_directory: "/proposal" },
+    0,
+  ],
+  [
+    "a different web value is undeclared drift",
+    { root_directory: "/other" },
+    1,
+  ],
+  [
+    "an unrelated web change still fails",
+    { deploy_command: "private fixture" },
+    1,
+  ],
+]) {
+  test(`proposal: ${name}`, async () => {
+    const proposal = structuredClone(config);
+    proposal.expected.root_directory = "/proposal";
+    const payload = fixture();
+    Object.assign(payload.result[0], live);
+    const result = await run(
+      env,
+      (_url, options) => {
+        assert.equal(options.method ?? "GET", "GET");
+        return Response.json(payload);
+      },
+      false,
+      undefined,
+      config,
+      proposal,
+    );
+    assert.equal(result.code, code);
+    assert.ok(!result.message.includes("private fixture"));
+  });
+}
+
+test("invalid proposals and attempts to combine proposal and apply make no requests", async () => {
+  for (const [apply, proposal] of [
+    [false, null],
+    [false, { ...config, expected: null }],
+    [true, config],
+  ]) {
+    let reads = 0;
+    const result = await run(
+      env,
+      () => reads++,
+      apply,
+      undefined,
+      config,
+      proposal,
+    );
+    assert.equal(result.code, 2);
+    assert.equal(reads, 0);
+  }
+});

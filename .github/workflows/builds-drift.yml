@@ -28,6 +28,7 @@ jobs:
     environment: cloudflare-builds-read
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -37,12 +38,28 @@ jobs:
         with:
           node-version: "26"
           package-manager-cache: false
+      - name: Read the PR declaration without checking out PR code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test -n "$HEAD_BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/pulls" --method GET \
+            -f state=open -f base=main -f "head=${GITHUB_REPOSITORY%%/*}:$HEAD_BRANCH" \
+            | jq -e --arg head "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              '[.[] | select(.head.sha == $head and .head.repo.full_name == $repo and .base.repo.full_name == $repo and .base.ref == "main")] | length == 1' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/contents/workers-builds.json" --method GET \
+            -f "ref=$HEAD_SHA" -H "Accept: application/vnd.github.raw+json" \
+            > "$RUNNER_TEMP/workers-builds-proposal.json"
+          test "$(wc -c < "$RUNNER_TEMP/workers-builds-proposal.json")" -le 16384
       - name: Verify and mask Worker identity before checking the Environment variable
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_BUILDS_READ_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
         run: node scripts/inspect-workers-builds.mjs --mask-worker
-      - run: node scripts/check-workers-builds.mjs
+      - run: node scripts/check-workers-builds.mjs --proposal "$RUNNER_TEMP/workers-builds-proposal.json"
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_WORKER_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG == env.VERIFIED_TAG && env.VERIFIED_TAG || 'invalid' }}
