@@ -23,9 +23,9 @@ pnpm dev
 
 [宣言](workers-builds.json) の `expected` に本番の8項目を記録します。`null` の場合は比較・適用・ドリフト報告を停止します。PR の CI は `node --test scripts/check-workers-builds.test.mjs` で宣言とモック API を確認します。
 
-1. GitHub の Settings → Environments で既存の `cloudflare-access-read` と `cloudflare-access-production` を使います。両方とも Deployment branches and tags は Selected、Branch は main のみにします。Cloudflare の同じ対象アカウントに限定したユーザー所有トークンを、読み取り用と書き込み用に1本ずつ使います。
-   - リポジトリの Variable に `CLOUDFLARE_ACCOUNT_ID` を1つ登録します。`cloudflare-access-read` の Variable に `CLOUDFLARE_WORKER_TAG`（本番の tag）、Secret に `CLOUDFLARE_READ_TOKEN`（Workersの参照権限と Access: Apps and Policies Read）を登録します。
-   - `cloudflare-access-production` の Secret に `CLOUDFLARE_WRITE_TOKEN`（Workers Builds Configuration Edit、Workers Metadata Read、Access: Apps and Policies Edit と Read）を登録します。アカウントIDとWorker tagは書き込み環境に重複登録しません。Workers Builds のデプロイ用トークンは別扱いです。
+1. GitHub の Settings → Environments で `cloudflare-read` と `cloudflare-production` を用意します。両方とも Deployment branches and tags は Selected、Branch は main のみにします。Cloudflare の同じ対象アカウントに限定したユーザー所有トークンを、読み取り用と書き込み用に1本ずつ使います。
+   - リポジトリの Variable に `CLOUDFLARE_ACCOUNT_ID` を1つ登録します。`cloudflare-read` の Variable に `CLOUDFLARE_WORKER_TAG`（本番の tag）、Secret に `CLOUDFLARE_READ_TOKEN`（Workersの参照権限と Access: Apps and Policies Read）を登録します。
+   - `cloudflare-production` の Secret に `CLOUDFLARE_WRITE_TOKEN`（Workers Builds Configuration Edit、Workers Metadata Read、Access: Apps and Policies Edit と Read）を登録します。アカウントIDとWorker tagは書き込み環境に重複登録しません。Workers Builds のデプロイ用トークンは別扱いです。
 2. 保護 main の plan と PR の drift は、専用の読み取りトークンで [Workers 一覧](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/methods/list/) を GET し、basketball-news と完全一致する一意の tag を先にマスクします。Variables は自動マスクされないため、生の登録値を直接ステップに渡しません。登録値との一致を必須とし、一致した正規形だけで [トリガー一覧](https://developers.cloudflare.com/api/resources/workers_builds/subresources/triggers/methods/list/) を GET します。未登録・不一致では停止します。通常照合の終了コードは一致 0、差分 1、判定不能 2 です。
 
 GitHub Actions は PR で本番・main・PR の宣言を比較します。保護された `main` に宣言変更が入ると、必要な差分だけ反映して読み戻します。PR のコードは認証情報を持つジョブで実行しません。[Access運用](infra/access/README.md)も参照してください。

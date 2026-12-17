@@ -29,7 +29,7 @@ jobs:
     needs: declaration
     if: github.ref == 'refs/heads/main' && github.ref_protected && needs.declaration.outputs.configured == 'true'
     runs-on: ubuntu-latest
-    environment: cloudflare-access-read
+    environment: cloudflare-read
     outputs:
       account: ${{ steps.plan.outputs.account }}
       tag: ${{ steps.plan.outputs.tag }}
@@ -83,7 +83,7 @@ jobs:
     needs: plan
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && (needs.plan.outputs.drift == 'true' || needs.plan.outputs.access-reference != '')
     runs-on: ubuntu-latest
-    environment: cloudflare-access-production
+    environment: cloudflare-production
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

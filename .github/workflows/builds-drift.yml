@@ -25,7 +25,7 @@ jobs:
     needs: declaration
     if: needs.declaration.outputs.configured == 'true'
     runs-on: ubuntu-latest
-    environment: cloudflare-access-read
+    environment: cloudflare-read
     permissions:
       contents: read
       pull-requests: read
