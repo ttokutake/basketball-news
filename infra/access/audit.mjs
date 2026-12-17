@@ -183,6 +183,7 @@ export async function audit(
     planApp = false,
     recordAppShape,
     recordAppPreserve,
+    recordAppChange,
   } = {},
 ) {
   let stage = "INPUT";
@@ -350,9 +351,27 @@ export async function audit(
               policy,
               report,
             );
-      // This branch is always read-only. Never issue the same-value writer's
-      // approval or callback for a prospective change in session duration.
-      return verifiedDraft ? result : `STOP: APP_PAYLOAD_UNPROVEN_${shape}`;
+      if (!verifiedDraft) return `STOP: APP_PAYLOAD_UNPROVEN_${shape}`;
+      if (recordAppChange && result === "PLAN: APP_SHORTEN_ONLY") {
+        const original = workerPreserveDraft(
+          listed,
+          app,
+          { ...e, session_duration: app.session_duration },
+          account,
+          policy,
+        );
+        if (!original) return "STOP: APP_RESTORE_PAYLOAD_UNPROVEN";
+        recordAppChange({
+          account,
+          app,
+          policy,
+          expected: e,
+          original,
+          plan: verifiedDraft,
+          duration: appDuration,
+        });
+      }
+      return result;
     }
     const workerMode =
       !initial &&
@@ -425,6 +444,7 @@ export async function auditDeclared(
   read = readFile,
   recordAppShape,
   recordAppPreserve,
+  recordAppChange,
 ) {
   if (env.ACCESS_MODE === "scope") return audit(env, request);
   let desired;
@@ -449,7 +469,13 @@ export async function auditDeclared(
     request,
     undefined,
     desired,
-    { appDuration: desiredApp, planApp, recordAppShape, recordAppPreserve },
+    {
+      appDuration: desiredApp,
+      planApp,
+      recordAppShape,
+      recordAppPreserve,
+      recordAppChange,
+    },
   );
 }
 

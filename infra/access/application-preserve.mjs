@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { appIntent } from "./application-intent.mjs";
 import {
   workerDurationPayload,
   workerPreserveDraft,
@@ -49,6 +50,17 @@ export function draftReference(account, app, policy, payload, expected) {
     ...scope,
     full: stamp({ app, policy, payload }),
     stable: stamp({ app: stableApp(app), policy }),
+  };
+}
+export function declaredReference(
+  { account, app, policy, original, expected, plan, duration },
+  { sha, run },
+) {
+  return {
+    ...draftReference(account, app, policy, original, expected),
+    ...trialScope(account, { sha, run, operation: "app-apply" }),
+    duration,
+    plan: stamp(plan),
   };
 }
 function reference(value) {
@@ -131,7 +143,7 @@ function trialScope(account, trial) {
   );
   return {
     repo,
-    mode: "app-duration-trial",
+    mode: trial.operation === "app-apply" ? "app-apply" : "app-duration-trial",
     account,
     sha: trial.sha,
     run: trial.run,
@@ -172,6 +184,7 @@ async function runDurationTrial(
   ref,
   verifyAccess,
   note,
+  declared,
 ) {
   const before = seconds(state.app.session_duration);
   const after = seconds(plan.apply.session_duration);
@@ -209,6 +222,7 @@ async function runDurationTrial(
   // state, not a concurrent, unrelated edit. Leave the sealed backup intact
   // if the observed state is ambiguous or a runner is interrupted.
   note("TRIAL_SHORTENED_READBACK");
+  if (declared) return "MATCH: APP_DECLARED_DURATION_APPLIED";
   await putOnce(plan.restore);
   try {
     if (!(await verified(before)))
@@ -315,6 +329,16 @@ export async function appProbe(
           policy,
         );
   checked(trial === undefined || trialPlan);
+  const declared = trial?.operation === "app-apply";
+  checked(declared === (ref.mode === "app-apply"));
+  if (declared)
+    checked(
+      ref.repo === repo &&
+        ref.sha === scope.sha &&
+        ref.run === scope.run &&
+        ref.duration === trial.duration &&
+        ref.plan === stamp(trialPlan),
+    );
   note("MAIN");
   await confirmMain();
   note("ACCESS_REDIRECT");
@@ -354,6 +378,7 @@ export async function appProbe(
       ref,
       () => denied(request),
       note,
+      declared,
     );
   let accepted = false;
   try {
@@ -417,11 +442,24 @@ export async function recoverAppDuration(
   };
   const before = seconds(app.session_duration);
   const shortened = seconds(stage.duration);
+  const declared = scope.mode === "app-apply";
+  checked(declared === (stage.approved.mode === "app-apply"));
+  if (declared)
+    checked(
+      stage.approved.repo === repo &&
+        stage.approved.sha === scope.sha &&
+        stage.approved.run === scope.run &&
+        stage.approved.duration === stage.duration,
+    );
   checked(before !== null && shortened !== null && shortened < before);
   await confirmMain();
   const observed = await read();
-  if (observed === before) return "MATCH: APP_TRIAL_ALREADY_RESTORED";
+  if (observed === before)
+    return declared
+      ? "MATCH: APP_DECLARED_ALREADY_RESTORED"
+      : "MATCH: APP_TRIAL_ALREADY_RESTORED";
   checked(observed === shortened);
+  await confirmMain();
   try {
     await call(appPath, payload);
   } catch {
@@ -429,7 +467,9 @@ export async function recoverAppDuration(
   }
   if ((await read()) !== before) return "STOP: APP_TRIAL_RESTORE_NOT_VERIFIED";
   await denied(request);
-  return "MATCH: APP_TRIAL_RECOVERED_AND_VERIFIED";
+  return declared
+    ? "MATCH: APP_DECLARED_DURATION_RESTORED"
+    : "MATCH: APP_TRIAL_RECOVERED_AND_VERIFIED";
 }
 
 export async function verifyTrialSource(
@@ -437,6 +477,7 @@ export async function verifyTrialSource(
   sha,
   token,
   request = fetch,
+  operation,
 ) {
   checked(/^[1-9]\d{0,19}$/.test(sourceRun) && hex(sha, 40) && token);
   const read = async (path) => {
@@ -475,7 +516,10 @@ export async function verifyTrialSource(
   checked(
     a.total_count === 1 &&
       a.artifacts?.length === 1 &&
-      a.artifacts[0].name === "access-app-trial-original" &&
+      a.artifacts[0].name ===
+        (operation === "app-apply"
+          ? "access-app-declared-original"
+          : "access-app-trial-original") &&
       a.artifacts[0].expired === false &&
       Number.isSafeInteger(a.artifacts[0].size_in_bytes) &&
       a.artifacts[0].size_in_bytes > 0 &&
@@ -486,6 +530,14 @@ export async function verifyTrialSource(
 async function cli(env, note) {
   const command = process.argv[2];
   const rehearsal = command === "--rehearse";
+  const operation =
+    env.APP_MODE === "app-apply" || env.APP_MODE === "app-rollback"
+      ? "app-apply"
+      : undefined;
+  const readIntent = async () =>
+    appIntent(
+      await readFile(new URL("./application.json", import.meta.url), "utf8"),
+    );
   note("CONTEXT");
   const sha = env.GITHUB_SHA;
   checked(
@@ -520,6 +572,11 @@ async function cli(env, note) {
   if (command === "--preflight" || rehearsal) {
     note("MAIN");
     await confirmMain();
+    const desired = await readIntent();
+    if (rehearsal && desired !== "preserve")
+      return "MATCH: APP_DECLARATION_COMPARED";
+    if (operation && desired === "preserve")
+      return "MATCH: APP_DECLARATION_NO_CHANGE";
     let approved;
     let policyReadiness;
     note("READ_PRECHECK");
@@ -544,8 +601,24 @@ async function cli(env, note) {
           );
         }
       },
+      operation
+        ? (value) => {
+            approved = declaredReference(value, {
+              sha,
+              run: env.GITHUB_RUN_ID,
+            });
+          }
+        : undefined,
     );
-    if (!approved)
+    if (operation && result === "PLAN: APP_IN_SYNC")
+      return "MATCH: APP_DECLARATION_NO_CHANGE";
+    if (
+      !approved ||
+      (operation &&
+        (result !== "PLAN: APP_SHORTEN_ONLY" ||
+          approved.mode !== operation ||
+          approved.duration !== desired))
+    )
       return result.startsWith("STOP:") ? result : "STOP: APP_DRAFT_UNPROVEN";
     if (rehearsal) {
       await appProbe(approved, env.CLOUDFLARE_ACCESS_READ_TOKEN, {
@@ -570,7 +643,13 @@ async function cli(env, note) {
   if (command === "--check-trial-source" || command === "--recover-trial") {
     checked(env.SOURCE_RUN !== env.GITHUB_RUN_ID);
     await confirmMain();
-    await verifyTrialSource(env.SOURCE_RUN, sha, env.GH_TOKEN);
+    await verifyTrialSource(
+      env.SOURCE_RUN,
+      sha,
+      env.GH_TOKEN,
+      fetch,
+      operation,
+    );
     if (command === "--check-trial-source")
       return "MATCH: APP_TRIAL_SOURCE_REVIEWED";
     if (!env.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN)
@@ -584,7 +663,7 @@ async function cli(env, note) {
     );
     return recoverAppDuration(
       env.ACCESS_ACCOUNT_ID,
-      { sha, run: env.SOURCE_RUN },
+      { sha, run: env.SOURCE_RUN, operation },
       env.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN,
       sealed,
       { confirmMain, note },
@@ -593,8 +672,11 @@ async function cli(env, note) {
   checked(command === "--stage" || command === "--put");
   if (!env.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN)
     return "STOP: APP_WRITE_TOKEN_MISSING";
-  const trial = env.APP_TRIAL_DURATION
-    ? { sha, run: env.GITHUB_RUN_ID, duration: env.APP_TRIAL_DURATION }
+  const duration = operation ? await readIntent() : env.APP_TRIAL_DURATION;
+  if (operation)
+    checked(env.APP_MODE === "app-apply" && duration !== "preserve");
+  const trial = duration
+    ? { sha, run: env.GITHUB_RUN_ID, duration, operation }
     : undefined;
   const path = join(env.RUNNER_TEMP, "access-app-rollback.sealed");
   return appProbe(
