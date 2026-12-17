@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applicationPayload,
+  workerDurationPayload,
   workerPreserveDraft,
 } from "./application-payload.mjs";
 import { appProbe, draftReference } from "./application-preserve.mjs";
@@ -2135,6 +2136,56 @@ test("explicit app plan can inspect a same-value Worker draft without a PUT", as
   );
   assert.equal(f.calls.length, 3);
   assert.ok(f.calls.every((call) => call[1] === "GET"));
+});
+
+test("domainless Worker shortening changes only the app lifetime and plans with GETs", async () => {
+  const f = await bound();
+  const draft = workerDurationPayload(
+    "12h",
+    f.app,
+    f.app,
+    f.expected,
+    f.env.ACCESS_ACCOUNT_ID,
+    f.policy,
+  );
+  assert.ok(draft);
+  assert.equal(draft.apply.session_duration, "12h");
+  assert.equal(draft.restore.session_duration, "24h");
+  assert.equal(Object.hasOwn(draft.apply, "domain"), false);
+  assert.deepEqual(draft.apply, { ...draft.restore, session_duration: "12h" });
+  assert.notEqual(draft.apply.destinations, draft.restore.destinations);
+  assert.deepEqual(draft.apply.policies, [
+    { id: f.expected.policy_id, precedence: f.expected.precedence },
+  ]);
+  f.env.ACCESS_MODE = "app-plan";
+  let approved = false;
+  const plan = (env, request) =>
+    auditDeclared(
+      env,
+      request,
+      async (url) =>
+        url.href.endsWith("application.json") ? appDeclaration("12h") : base,
+      undefined,
+      () => {
+        approved = true;
+      },
+    );
+  assert.equal(await f.run(undefined, plan), "PLAN: APP_SHORTEN_ONLY");
+  assert.equal(approved, false);
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((call) => call[1] === "GET"));
+  f.calls.length = 0;
+  f.app.session_duration = "13h";
+  f.apps[0] = structuredClone(f.app);
+  assert.equal(
+    await f.run(undefined, plan),
+    "STOP: APP_PAYLOAD_UNPROVEN_WORKER_PRECONDITION_FAILED",
+  );
+  f.calls.length = 0;
+  f.app.session_duration = "12h";
+  f.apps[0] = structuredClone(f.app);
+  assert.equal(await f.run(undefined, plan), "PLAN: APP_IN_SYNC");
+  assert.equal(approved, false);
 });
 
 test("Worker app probe backs up, writes once, and confirms unchanged Access", async () => {

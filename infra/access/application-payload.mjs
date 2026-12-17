@@ -306,3 +306,32 @@ export function workerPreserveDraft(
   }
   return projectSnapshot(listed, app, expected, account, report, policy);
 }
+
+/** Project a duration-only change using the verified Worker API body. */
+export function workerDurationPayload(
+  desired,
+  listed,
+  app,
+  expected,
+  account,
+  policy,
+  report,
+) {
+  if (
+    appDurationPlan(desired, app.session_duration) !== "PLAN: APP_SHORTEN_ONLY"
+  )
+    return null;
+  const before = workerPreserveDraft(
+    listed,
+    app,
+    expected,
+    account,
+    policy,
+    report,
+  );
+  if (!before) return null;
+  return {
+    apply: { ...structuredClone(before), session_duration: desired },
+    restore: before,
+  };
+}
