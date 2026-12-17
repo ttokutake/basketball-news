@@ -3043,7 +3043,7 @@ test("Access PR accepts an allowed change's base or proposed value; all other fi
   );
   assert.equal(
     threeWay(b, { ...d, app_hours: 48 }, b).status,
-    "STOP: DURATION_WIDENING",
+    "PLAN: DURATION_CHANGE",
   );
 });
 

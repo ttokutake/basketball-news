@@ -2,13 +2,7 @@ name: Production Builds plan and apply
 on:
   push:
     branches: [main]
-    paths: [workers-builds.json]
-  workflow_dispatch:
-    inputs:
-      verify_credential:
-        description: Check the production credential with a read-only GET
-        type: boolean
-        default: false
+    paths: [workers-builds.json, infra/access/access.json]
 permissions:
   contents: read
 concurrency:
@@ -35,11 +29,12 @@ jobs:
     needs: declaration
     if: github.ref == 'refs/heads/main' && github.ref_protected && needs.declaration.outputs.configured == 'true'
     runs-on: ubuntu-latest
-    environment: cloudflare-builds-read
+    environment: cloudflare-read
     outputs:
       account: ${{ steps.plan.outputs.account }}
       tag: ${{ steps.plan.outputs.tag }}
       drift: ${{ steps.plan.outputs.drift }}
+      access-reference: ${{ steps.access.outputs.reference }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -53,14 +48,14 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_WORKER_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG }}
-          CLOUDFLARE_BUILDS_READ_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
+          CLOUDFLARE_BUILDS_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
         run: node scripts/inspect-workers-builds.mjs --verify-plan-worker
       - id: plan
         env:
           BEFORE: ${{ github.event.before }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_WORKER_TAG: ${{ env.VERIFIED_TAG }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_READ_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
         run: |
           rc=0
           node scripts/check-workers-builds.mjs || rc=$?
@@ -76,31 +71,19 @@ jobs:
           esac
           echo "account=$CLOUDFLARE_ACCOUNT_ID" >> "$GITHUB_OUTPUT"
           echo "tag=$CLOUDFLARE_WORKER_TAG" >> "$GITHUB_OUTPUT"
-  verify-credential:
-    needs: plan
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.verify_credential
-    runs-on: ubuntu-latest
-    environment: cloudflare-builds-production
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: "26"
-          package-manager-cache: false
-      - name: Compare production settings using GET
-        run: node scripts/check-workers-builds.mjs
+      - name: Check the Access declaration against production
+        id: access
+        run: node infra/access/run-declaration.mjs plan
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ needs.plan.outputs.account }}
-          CLOUDFLARE_WORKER_TAG: ${{ needs.plan.outputs.tag }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_WRITE_TOKEN }}
-
+          ACCESS_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          ACCESS_BEFORE_SHA: ${{ github.event.before }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
   apply:
     needs: plan
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && needs.plan.outputs.drift == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && (needs.plan.outputs.drift == 'true' || needs.plan.outputs.access-reference != '')
     runs-on: ubuntu-latest
-    environment: cloudflare-builds-production
+    environment: cloudflare-production
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -114,7 +97,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: test "$GITHUB_SHA" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-      - name: Recheck, apply changed fields and verify
+      - name: Recheck, apply changed Builds fields and verify
+        if: needs.plan.outputs.drift == 'true'
         run: node scripts/check-workers-builds.mjs --apply
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ needs.plan.outputs.account }}
@@ -125,4 +109,33 @@ jobs:
           BUILDS_WORKFLOW_REF: ${{ github.workflow_ref }}
           BUILDS_REF: ${{ github.ref }}
           BUILDS_BEFORE_SHA: ${{ github.event.before }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_WRITE_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WRITE_TOKEN }}
+
+      - name: Seal the original Access state
+        if: needs.plan.outputs.access-reference != ''
+        run: node infra/access/run-declaration.mjs stage
+        env:
+          ACCESS_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          ACCESS_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          REFERENCE: ${{ needs.plan.outputs.access-reference }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WRITE_TOKEN }}
+      - name: Keep the sealed Access state before editing
+        if: needs.plan.outputs.access-reference != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: access-reconcile-original
+          path: ${{ runner.temp }}/access-reconcile.sealed
+          retention-days: 1
+          if-no-files-found: error
+      - name: Apply and verify the Access declaration
+        if: needs.plan.outputs.access-reference != ''
+        run: node infra/access/run-declaration.mjs apply
+        env:
+          ACCESS_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          ACCESS_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          REFERENCE: ${{ needs.plan.outputs.access-reference }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WRITE_TOKEN }}

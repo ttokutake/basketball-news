@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "worker": "basketball-news",
+  "path": "/",
+  "admission": "owner-google-only",
+  "precedence": 1,
+  "auto_redirect": true,
+  "app_hours": 168,
+  "policy_hours": 730,
+  "google_idp_selector": "7030b49a5b6b04112d9990afdddf6cb77e9d098888b80322b5df351874977f40"
+}
