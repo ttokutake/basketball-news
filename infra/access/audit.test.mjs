@@ -972,6 +972,7 @@ async function preview(
   proposal = "24h",
   current = "preserve",
   appDuration = "preserve",
+  restoredTrial,
 ) {
   const f = await bound();
   f.policy.session_duration = "720h";
@@ -999,6 +1000,7 @@ async function preview(
       };
     },
     appDuration,
+    restoredTrial?.(f),
   );
   assert.ok(methods.every((m) => m === "GET"));
   assert.ok(
@@ -1083,6 +1085,51 @@ test("no implicit adoption; plan shortens policy only, never application or gran
       "24h",
     ),
     "STOP: REMOVE_CONTROL",
+  );
+});
+
+test("clear a temporary pin only when the freshly read restored policy matches the trusted proof", async () => {
+  const revision = "a".repeat(40);
+  function proof(f) {
+    return {
+      pin: "24h",
+      revision,
+      stable: fingerprint(
+        {
+          account: f.env.ACCESS_ACCOUNT_ID,
+          policy: f.expected.policy_id,
+          sha: revision,
+        },
+        { ...f.policy, session_duration: "720h" },
+      ).stable,
+    };
+  }
+  const run = (edit, evidence = proof) =>
+    preview(edit, "preserve", "24h", "preserve", evidence);
+  assert.equal(await run(), "PLAN: CLEAR_RESTORED_TRIAL");
+  assert.equal(
+    await run((f) => {
+      f.policy.session_duration = "24h";
+    }),
+    "STOP: RESTORED_TRIAL_MISMATCH",
+  );
+  assert.equal(
+    await run((f) => {
+      f.policy.session_duration = "48h";
+    }),
+    "STOP: RESTORED_TRIAL_MISMATCH",
+  );
+  assert.equal(
+    await run(undefined, (f) => ({ ...proof(f), revision: "b".repeat(40) })),
+    "STOP: RESTORED_TRIAL_MISMATCH",
+  );
+  assert.equal(
+    await run(undefined, (f) => ({ ...proof(f), stable: "unexpected" })),
+    "STOP: PLAN_INPUT",
+  );
+  assert.equal(
+    await run(undefined, (f) => ({ ...proof(f), pin: "12h" })),
+    "STOP: RESTORED_TRIAL_MISMATCH",
   );
 });
 
