@@ -110,7 +110,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REVIEWED_SHA: ${{ github.sha }}
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
-          ACCESS_REVIEWED: 'true'
+          ACCESS_REVIEWED: "true"
           ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
           ACCESS_EXPECTED_JSON: ${{ secrets.ACCESS_EXPECTED_JSON }}
           ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
