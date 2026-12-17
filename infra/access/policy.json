@@ -4,5 +4,5 @@
   "include": "owner-only",
   "require": "reviewed-google-idp",
   "exclude": [],
-  "session_duration": "24h"
+  "session_duration": "preserve"
 }
