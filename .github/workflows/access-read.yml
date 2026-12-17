@@ -106,6 +106,15 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Read the migration declaration without changing Access
+        if: github.event_name == 'push' && hashFiles('infra/access/access.json') == ''
+        env:
+          ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
+          ACCESS_EXPECTED_JSON: ${{ secrets.ACCESS_EXPECTED_JSON }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
+          WORKER_PROOF: ${{ needs.worker.outputs.proof }}
+        run: node infra/access/export-declaration.mjs
       - name: Check reviewed Access scope or baseline
         if: github.event_name != 'workflow_dispatch' || (inputs.mode != 'app-preserve' && inputs.mode != 'app-duration-trial' && inputs.mode != 'app-duration-recover' && inputs.mode != 'app-apply' && inputs.mode != 'app-rollback')
         env:
