@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  existsSync,
   lstatSync,
   readFileSync,
   writeFileSync,
@@ -24,6 +25,10 @@ import {
 import { verified } from "./worker.mjs";
 
 const policyPath = "infra/access/policy.json";
+const restoredTrialPath = new URL(
+  "./policy-restored-trial.json",
+  import.meta.url,
+);
 const repo = "ttokutake/basketball-news";
 const repoId = 1488747351;
 const owner = 8026028;
@@ -171,7 +176,19 @@ function bindingMismatch(policy, bindings) {
   );
 }
 
-function compare(policy, bindings, current, proposed, account) {
+function validRestoredTrial(record) {
+  return (
+    record &&
+    equal(Object.keys(record).sort(), ["pin", "revision", "stable"]) &&
+    ["24h", "12h"].includes(record.pin) &&
+    typeof record.revision === "string" &&
+    /^[a-f0-9]{40}$/.test(record.revision) &&
+    typeof record.stable === "string" &&
+    /^[a-f0-9]{64}$/.test(record.stable)
+  );
+}
+
+function compare(policy, bindings, current, proposed, account, restoredTrial) {
   const live = seconds(policy.session_duration);
   const issues = [];
   if (!live) issues.push("SESSION_UNPROVEN");
@@ -201,7 +218,26 @@ function compare(policy, bindings, current, proposed, account) {
   if (issues.length) return `STOP: ${issues.join(" ")}`;
   // Permit only shapes that the actual writer can preserve verbatim.
   try {
-    fingerprint({ account, policy: policy.id }, policy);
+    const recovering =
+      restoredTrial && proposed === "preserve" && current !== "preserve";
+    const { stable } = fingerprint(
+      {
+        account,
+        policy: policy.id,
+        sha: recovering ? restoredTrial.revision : undefined,
+      },
+      policy,
+    );
+    // Removing a temporary pin is not permission to change the live policy.
+    // Compare the current reviewed policy to the exact, independently read-back
+    // state after restoration. The proof comes only from protected main.
+    if (recovering) {
+      return restoredTrial.pin === current &&
+        live > declaredHours(current) * 3600 &&
+        stable === restoredTrial.stable
+        ? "PLAN: CLEAR_RESTORED_TRIAL"
+        : "STOP: RESTORED_TRIAL_MISMATCH";
+    }
   } catch {
     return "STOP: POLICY_PRESERVATION_UNPROVEN";
   }
@@ -226,11 +262,13 @@ export async function plan(
   proposed,
   request = fetch,
   appDuration = "preserve",
+  restoredTrial,
 ) {
   try {
     const current = intent(base);
     check(
       declaredHours(proposed) !== undefined &&
+        (restoredTrial === undefined || validRestoredTrial(restoredTrial)) &&
         env.ACCESS_MODE === "compare" &&
         verified(env, JSON.parse(env.ACCESS_EXPECTED_JSON)),
     );
@@ -238,7 +276,14 @@ export async function plan(
       env,
       request,
       (policy, bindings) =>
-        compare(policy, bindings, current, proposed, env.ACCESS_ACCOUNT_ID),
+        compare(
+          policy,
+          bindings,
+          current,
+          proposed,
+          env.ACCESS_ACCOUNT_ID,
+          restoredTrial,
+        ),
       appDuration,
     );
   } catch {
@@ -534,7 +579,17 @@ if (import.meta.main) {
         appDuration,
       );
     } else if (process.argv[2] === "--plan") {
-      const result = await plan(env, base, env.PROPOSAL, fetch, appDuration);
+      const restoredTrial = existsSync(restoredTrialPath)
+        ? JSON.parse(readFileSync(restoredTrialPath, "utf8"))
+        : undefined;
+      const result = await plan(
+        env,
+        base,
+        env.PROPOSAL,
+        fetch,
+        appDuration,
+        restoredTrial,
+      );
       console.log(result);
       if (!result.startsWith("PLAN:")) process.exitCode = 1;
     } else {
