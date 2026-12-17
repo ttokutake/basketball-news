@@ -104,6 +104,19 @@ jobs:
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
         run: node infra/access/audit.mjs
 
+      - name: Rehearse the pre-write checks with read-only credentials
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ github.sha }}
+          WORKER_PROOF: ${{ needs.worker.outputs.proof }}
+          ACCESS_REVIEWED: 'true'
+          ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
+          ACCESS_EXPECTED_JSON: ${{ secrets.ACCESS_EXPECTED_JSON }}
+          ACCESS_OWNER_EMAIL: ${{ secrets.ACCESS_OWNER_EMAIL }}
+          CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
+        run: node infra/access/application-preserve.mjs --rehearse
+
       - name: Prepare one identical app update
         id: app-preflight
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'app-preserve'
