@@ -76,9 +76,9 @@ hostname はスキーム・ポートなしの小文字、path はルートなら
 
 `UNKNOWN_FIELDS` の診断は、[GET 仕様](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/)にある追加の2項目だけを固定分類として出す。返却された所有アカウントは `OWNER_ACCOUNT_[MATCH|DIFFERENT|UNRECOGNIZED_SHAPE]`、他アカウントの WARP 認証にも関わる解決先設定は `POLICY_RESOLUTION_ACCOUNT_[EMPTY|MATCH|DIFFERENT|UNRECOGNIZED_SHAPE]`。その他のキーはトップレベルの個数のみ（`OTHER_TOP_LEVEL_FIELDS_<N>`）。同一や空でも保全可能とはみなさず、いずれも `STOP` のまま。数だけでは解消できない場合は、公式仕様の候補名を追加の固定分類として検証するか、管理者が非公開で該当フィールドだけを調べる。未知のキーや内容を公開 Actions ログへ出さず、調査完了までは反映を解禁しない。
 
-API が補助識別子 `uid` を返す場合は、すでに対象ポリシーと紐付けを照合した正規の `id` と厳密に一致する場合だけ読み取りメタデータとして扱う。[再利用化 API での記述](https://developers.cloudflare.com/api/zero-trust/access/applications/policies/methods/make-reusable/)と同じく識別子であり、更新 API の本文には指定しない。値の不一致や不正な型は `STOP: POLICY_UID_MISMATCH`（他の停止理由も併記）を返す。識別子の値自体はログに出さない。 `connection_rules` は公式 API の書き込み対象でもあり、識別子が一致しても `OTHER_CONTROLS` で引き続き停止する。
+API が補助識別子 `uid` を返す場合は、すでに対象ポリシーと紐付けを照合した正規の `id` と厳密に一致する場合だけ読み取りメタデータとして扱う。[再利用化 API での記述](https://developers.cloudflare.com/api/zero-trust/access/applications/policies/methods/make-reusable/)と同じく識別子であり、更新 API の本文には指定しない。値の不一致や不正な型は `STOP: POLICY_UID_MISMATCH`（他の停止理由も併記）を返す。識別子の値自体はログに出さない。
 
-`connection_rules` を返した場合は [公式 GET スキーマ](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/)どおり、任意の `rdp` と、任意のクリップボード許可リスト2方向だけを検証する。省略と空は別の形として扱い、未知のキー・型・項目を受け入れない。公開ログは形状の一致・不明を表す `CONNECTION_RULES_SCHEMA_MATCH` / `CONNECTION_RULES_SCHEMA_UNSUPPORTED` のみ。いずれも `OTHER_CONTROLS` を残して停止し、現行値を既定値やコードの基準値に自動採用しない。一致は項目の形が分かっただけで、更新時の保持は未検証。
+`connection_rules` を返した場合は [公式 GET スキーマ](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/)どおり、任意の `rdp` と、任意のクリップボード許可リスト2方向だけを検証する。省略と空は別の形として扱い、未知のキー・型・項目を受け入れない。不明な形式は `OTHER_CONTROLS CONNECTION_RULES_SCHEMA_UNSUPPORTED`、関連付けの値が違えば `BINDING_MISMATCH` で停止する。既知の形式は既存値と配列順を適用・復元用の本文にそのまま含めて、期限以外の値が一致することを確認する。接続ルール自体を変更したり、新しい既定値を採用したりはしない。
 
 ### 宣言と日次照合
 

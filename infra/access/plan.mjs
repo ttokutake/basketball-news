@@ -159,6 +159,18 @@ function unknownFieldCodes(policy, account) {
   return codes;
 }
 
+function bindingMismatch(policy, bindings) {
+  return bindings.some((binding) =>
+    [
+      "session_duration",
+      "mfa_config",
+      "connection_rules",
+      "approval_groups",
+      "purpose_justification_prompt",
+    ].some((k) => k in binding && !equal(binding[k], policy[k])),
+  );
+}
+
 function compare(policy, bindings, current, proposed, account) {
   const live = seconds(policy.session_duration);
   const issues = [];
@@ -173,32 +185,26 @@ function compare(policy, bindings, current, proposed, account) {
   )
     issues.push("POLICY_UID_MISMATCH");
   issues.push(...unknownFieldCodes(policy, account));
+  const hasConnectionRules = Object.hasOwn(policy, "connection_rules");
+  const knownConnectionRules =
+    hasConnectionRules && documentedConnectionRules(policy.connection_rules);
   if (
-    "connection_rules" in policy ||
+    (hasConnectionRules && !knownConnectionRules) ||
     ("approval_groups" in policy && !equal(policy.approval_groups, [])) ||
     ("purpose_justification_prompt" in policy &&
       policy.purpose_justification_prompt !== "")
   )
     issues.push("OTHER_CONTROLS");
-  if (Object.hasOwn(policy, "connection_rules"))
-    issues.push(
-      documentedConnectionRules(policy.connection_rules)
-        ? "CONNECTION_RULES_SCHEMA_MATCH"
-        : "CONNECTION_RULES_SCHEMA_UNSUPPORTED",
-    );
-  if (
-    bindings.some((binding) =>
-      [
-        "session_duration",
-        "mfa_config",
-        "connection_rules",
-        "approval_groups",
-        "purpose_justification_prompt",
-      ].some((k) => k in binding && !equal(binding[k], policy[k])),
-    )
-  )
-    issues.push("BINDING_MISMATCH");
+  if (hasConnectionRules && !knownConnectionRules)
+    issues.push("CONNECTION_RULES_SCHEMA_UNSUPPORTED");
+  if (bindingMismatch(policy, bindings)) issues.push("BINDING_MISMATCH");
   if (issues.length) return `STOP: ${issues.join(" ")}`;
+  // Permit only shapes that the actual writer can preserve verbatim.
+  try {
+    fingerprint({ account, policy: policy.id }, policy);
+  } catch {
+    return "STOP: POLICY_PRESERVATION_UNPROVEN";
+  }
   if (current !== "preserve" && live !== declaredHours(current) * 3600)
     return "STOP: BASE_DRIFT";
   if (proposed === current) return "PLAN: NO_CHANGE";
@@ -302,7 +308,7 @@ async function checkedSnapshot(
         !bindings.some(
           (binding) =>
             Object.hasOwn(binding, "uid") && binding.uid !== policy.id,
-        ),
+        ) && !bindingMismatch(policy, bindings),
       );
       proof = fingerprint(operation.scope, policy);
       if (
