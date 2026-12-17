@@ -11,11 +11,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Check scope, compare the reviewed baseline, or plan the app duration
+        description: Read-only checks, or one reviewed update, trial or recovery
         type: choice
         required: true
         default: compare
-        options: [compare, scope, app-plan, app-preserve]
+        options: [compare, scope, app-plan, app-preserve, app-duration-trial, app-duration-recover]
+      source_run:
+        description: App trial run ID (only for interrupted-run recovery)
+        type: string
       revision:
         description: Exact reviewed main SHA (required only for app-preserve)
         type: string
@@ -92,7 +95,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Check reviewed Access scope or baseline
-        if: github.event_name != 'workflow_dispatch' || inputs.mode != 'app-preserve'
+        if: github.event_name != 'workflow_dispatch' || (inputs.mode != 'app-preserve' && inputs.mode != 'app-duration-trial' && inputs.mode != 'app-duration-recover')
         env:
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
           ACCESS_REVIEWED: ${{ github.event_name != 'workflow_dispatch' || inputs.reviewed }}
@@ -117,12 +120,12 @@ jobs:
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
         run: node infra/access/application-preserve.mjs --rehearse
 
-      - name: Prepare one identical app update
+      - name: Prepare the reviewed app snapshot
         id: app-preflight
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'app-preserve'
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'app-preserve' || inputs.mode == 'app-duration-trial')
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEWED_SHA: ${{ inputs.revision }}
+          REVIEWED_SHA: ${{ inputs.mode == 'app-duration-trial' && github.sha || inputs.revision }}
           WORKER_PROOF: ${{ needs.worker.outputs.proof }}
           ACCESS_REVIEWED: ${{ inputs.reviewed }}
           ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID }}
@@ -133,8 +136,10 @@ jobs:
   preserve-app:
     needs: compare
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.mode == 'app-preserve' &&
-      inputs.reviewed && github.sha == inputs.revision &&
+      github.event_name == 'workflow_dispatch' &&
+      ((inputs.mode == 'app-preserve' && github.sha == inputs.revision) ||
+       (inputs.mode == 'app-duration-trial' && inputs.revision == '' && inputs.source_run == '')) &&
+      inputs.reviewed &&
       github.repository == 'ttokutake/basketball-news' && github.repository_id == '1488747351' &&
       github.actor == 'ttokutake' && github.actor_id == '8026028' &&
       github.triggering_actor == github.actor && github.run_attempt == '1' &&
@@ -156,24 +161,71 @@ jobs:
       - name: Recheck scope and seal an encrypted backup
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEWED_SHA: ${{ inputs.revision }}
+          REVIEWED_SHA: ${{ inputs.mode == 'app-duration-trial' && github.sha || inputs.revision }}
+          APP_TRIAL_DURATION: ${{ inputs.mode == 'app-duration-trial' && '12h' || '' }}
           APP_APPROVED: ${{ needs.compare.outputs.approved }}
           CLOUDFLARE_ACCESS_APP_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN }}
         run: node infra/access/application-preserve.mjs --stage
       - name: Keep encrypted evidence for one day
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: access-app-rollback-sealed
+          name: ${{ inputs.mode == 'app-duration-trial' && 'access-app-trial-original' || 'access-app-rollback-sealed' }}
           path: ${{ runner.temp }}/access-app-rollback.sealed
           retention-days: 1
           if-no-files-found: error
-      - name: Send no more than one same-value PUT and verify
+      - name: Run the reviewed operation and verify
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEWED_SHA: ${{ inputs.revision }}
+          REVIEWED_SHA: ${{ inputs.mode == 'app-duration-trial' && github.sha || inputs.revision }}
+          APP_TRIAL_DURATION: ${{ inputs.mode == 'app-duration-trial' && '12h' || '' }}
           APP_APPROVED: ${{ needs.compare.outputs.approved }}
           CLOUDFLARE_ACCESS_APP_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN }}
         run: node infra/access/application-preserve.mjs --put
+  recover-app-duration:
+    needs: worker
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'app-duration-recover' &&
+      inputs.reviewed && inputs.revision == '' && inputs.source_run != '' &&
+      github.repository == 'ttokutake/basketball-news' && github.repository_id == '1488747351' &&
+      github.actor == 'ttokutake' && github.actor_id == '8026028' &&
+      github.triggering_actor == github.actor && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      needs.worker.outputs.proof != ''
+    environment: cloudflare-access-production
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: infra/access
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Verify the interrupted trial source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ github.sha }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+        run: node infra/access/application-preserve.mjs --check-trial-source
+      - name: Download the verified encrypted backup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+        run: gh run download "$SOURCE_RUN" --repo github.com/ttokutake/basketball-news --name access-app-trial-original --dir "$RUNNER_TEMP/access-app-trial-source"
+      - name: Restore only the exact matching trial state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ github.sha }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          ACCESS_ACCOUNT_ID: ${{ vars.ACCESS_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCESS_APP_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN }}
+        run: node infra/access/application-preserve.mjs --recover-trial
   scheduled-skip:
     needs: compare
     if: ${{ always() && github.event_name == 'schedule' && needs.compare.result == 'skipped' }}

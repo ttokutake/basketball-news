@@ -121,18 +121,46 @@ export async function denied(request) {
     );
   }
 }
-function trialScope(ref, trial) {
+function trialScope(account, trial) {
   checked(
-    trial &&
+    hex(account, 32) &&
+      trial &&
       hex(trial.sha, 40) &&
       typeof trial.run === "string" &&
-      /^[1-9]\d{0,19}$/.test(trial.run) &&
-      ["24h", "12h"].includes(trial.duration),
+      /^[1-9]\d{0,19}$/.test(trial.run),
   );
   return {
-    ...ref,
-    trial: { sha: trial.sha, run: trial.run, duration: trial.duration },
+    repo,
+    mode: "app-duration-trial",
+    account,
+    sha: trial.sha,
+    run: trial.run,
   };
+}
+
+function stagedTrial(scope, token, sealed, approved, duration) {
+  const stage = restoreBody(scope, token, sealed);
+  const ref = reference(stage.approved);
+  checked(
+    ref.account === scope.account &&
+      stage.state.app &&
+      stage.state.policy &&
+      stage.state.payload &&
+      ref.target === stamp([scope.account, stage.state.app.id]) &&
+      ref.full === stamp(stage.state) &&
+      ref.stable ===
+        stamp({
+          app: stableApp(stage.state.app),
+          policy: stage.state.policy,
+        }) &&
+      (!approved || stamp(ref) === stamp(approved)) &&
+      ["12h", "24h"].includes(stage.duration) &&
+      (!duration || stage.duration === duration) &&
+      Number.isSafeInteger(stage.created) &&
+      stage.created <= Date.now() &&
+      Date.now() - stage.created <= 30 * 60 * 1000,
+  );
+  return stage;
 }
 
 async function runDurationTrial(
@@ -274,7 +302,7 @@ export async function appProbe(
   );
   const state = { app, policy, payload };
   checked(payload && stamp(state) === ref.full);
-  const scope = trial === undefined ? ref : trialScope(ref, trial);
+  const scope = trial === undefined ? ref : trialScope(ref.account, trial);
   const trialPlan =
     trial === undefined
       ? undefined
@@ -293,11 +321,26 @@ export async function appProbe(
   await denied(request);
   if (sealed === undefined) {
     note("BACKUP");
-    await save(backup(scope, token, state));
+    await save(
+      backup(
+        scope,
+        token,
+        trialPlan
+          ? {
+              approved: ref,
+              state,
+              duration: trial.duration,
+              created: Date.now(),
+            }
+          : state,
+      ),
+    );
     return "MATCH: APP_BACKUP_SEALED";
   }
   note("RESTORE_CHECK");
-  const before = restoreBody(scope, token, sealed);
+  const before = trialPlan
+    ? stagedTrial(scope, token, sealed, ref, trial.duration).state
+    : restoreBody(scope, token, sealed);
   checked(stamp(before) === ref.full);
   note("MAIN");
   await confirmMain();
@@ -337,6 +380,107 @@ export async function appProbe(
   return rejection
     ? `STOP: APP_${rejection}_STATE_MATCHED`
     : "STOP: APP_PUT_UNCONFIRMED_STATE_MATCHED";
+}
+
+export async function recoverAppDuration(
+  account,
+  source,
+  token,
+  sealed,
+  { request = fetch, confirmMain, note = () => {} } = {},
+) {
+  checked(typeof token === "string" && /^\S+$/.test(token));
+  const scope = trialScope(account, source);
+  const stage = stagedTrial(scope, token, sealed);
+  const { app, policy, payload } = stage.state;
+  checked(
+    uuid.test(app.id) &&
+      uuid.test(policy.id) &&
+      payload.session_duration === app.session_duration,
+  );
+  const call = api(stage.approved, token, request, note);
+  const appPath = `apps/${app.id}`;
+  const policyPath = `policies/${policy.id}`;
+  const read = async () => {
+    const observedApp = await call(appPath);
+    const observedPolicy = await call(policyPath);
+    checked(
+      stamp({
+        app: {
+          ...stableApp(observedApp),
+          session_duration: app.session_duration,
+        },
+        policy: observedPolicy,
+      }) === stage.approved.stable,
+    );
+    return seconds(observedApp.session_duration);
+  };
+  const before = seconds(app.session_duration);
+  const shortened = seconds(stage.duration);
+  checked(before !== null && shortened !== null && shortened < before);
+  await confirmMain();
+  const observed = await read();
+  if (observed === before) return "MATCH: APP_TRIAL_ALREADY_RESTORED";
+  checked(observed === shortened);
+  try {
+    await call(appPath, payload);
+  } catch {
+    // Only read back after an ambiguous response; do not send a second PUT.
+  }
+  if ((await read()) !== before) return "STOP: APP_TRIAL_RESTORE_NOT_VERIFIED";
+  await denied(request);
+  return "MATCH: APP_TRIAL_RECOVERED_AND_VERIFIED";
+}
+
+export async function verifyTrialSource(
+  sourceRun,
+  sha,
+  token,
+  request = fetch,
+) {
+  checked(/^[1-9]\d{0,19}$/.test(sourceRun) && hex(sha, 40) && token);
+  const read = async (path) => {
+    const r = await request(
+      `https://api.github.com/repos/${repo}/actions/runs/${sourceRun}${path}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "User-Agent": "access-app-trial-recovery",
+        },
+        redirect: "error",
+        signal: AbortSignal.timeout(12000),
+      },
+    );
+    checked(r.ok);
+    return r.json();
+  };
+  const run = await read("");
+  checked(
+    String(run.id) === sourceRun &&
+      run.status === "completed" &&
+      ["success", "failure", "cancelled", "timed_out"].includes(
+        run.conclusion,
+      ) &&
+      run.run_attempt === 1 &&
+      run.path === ".github/workflows/access-read.yml" &&
+      run.event === "workflow_dispatch" &&
+      run.head_sha === sha &&
+      run.head_branch === "main" &&
+      run.actor?.id === 8026028 &&
+      run.triggering_actor?.id === 8026028 &&
+      run.repository?.id === 1488747351 &&
+      run.head_repository?.id === 1488747351,
+  );
+  const a = await read("/artifacts");
+  checked(
+    a.total_count === 1 &&
+      a.artifacts?.length === 1 &&
+      a.artifacts[0].name === "access-app-trial-original" &&
+      a.artifacts[0].expired === false &&
+      Number.isSafeInteger(a.artifacts[0].size_in_bytes) &&
+      a.artifacts[0].size_in_bytes > 0 &&
+      a.artifacts[0].size_in_bytes < 12288,
+  );
 }
 
 async function cli(env, note) {
@@ -423,9 +567,35 @@ async function cli(env, note) {
     );
     return "MATCH: APP_PREFLIGHT_READY";
   }
+  if (command === "--check-trial-source" || command === "--recover-trial") {
+    checked(env.SOURCE_RUN !== env.GITHUB_RUN_ID);
+    await confirmMain();
+    await verifyTrialSource(env.SOURCE_RUN, sha, env.GH_TOKEN);
+    if (command === "--check-trial-source")
+      return "MATCH: APP_TRIAL_SOURCE_REVIEWED";
+    if (!env.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN)
+      return "STOP: APP_WRITE_TOKEN_MISSING";
+    const sealed = await readFile(
+      join(
+        env.RUNNER_TEMP,
+        "access-app-trial-source",
+        "access-app-rollback.sealed",
+      ),
+    );
+    return recoverAppDuration(
+      env.ACCESS_ACCOUNT_ID,
+      { sha, run: env.SOURCE_RUN },
+      env.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN,
+      sealed,
+      { confirmMain, note },
+    );
+  }
   checked(command === "--stage" || command === "--put");
   if (!env.CLOUDFLARE_ACCESS_APP_WRITE_TOKEN)
     return "STOP: APP_WRITE_TOKEN_MISSING";
+  const trial = env.APP_TRIAL_DURATION
+    ? { sha, run: env.GITHUB_RUN_ID, duration: env.APP_TRIAL_DURATION }
+    : undefined;
   const path = join(env.RUNNER_TEMP, "access-app-rollback.sealed");
   return appProbe(
     JSON.parse(env.APP_APPROVED),
@@ -433,6 +603,7 @@ async function cli(env, note) {
     {
       confirmMain,
       note,
+      trial,
       save: (capsule) => writeFile(path, capsule, { flag: "wx", mode: 0o600 }),
       sealed: command === "--put" ? await readFile(path) : undefined,
     },
