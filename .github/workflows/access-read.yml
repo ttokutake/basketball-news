@@ -15,7 +15,15 @@ on:
         type: choice
         required: true
         default: compare
-        options: [compare, scope, app-plan, app-preserve, app-duration-trial, app-duration-recover]
+        options:
+          [
+            compare,
+            scope,
+            app-plan,
+            app-preserve,
+            app-duration-trial,
+            app-duration-recover,
+          ]
       source_run:
         description: App trial run ID (only for interrupted-run recovery)
         type: string
