@@ -185,6 +185,7 @@ export async function audit(
     recordAppPreserve,
     recordAppChange,
     priorAppDuration = "preserve",
+    discoveredWorker,
   } = {},
 ) {
   let stage = "INPUT";
@@ -209,13 +210,23 @@ export async function audit(
     const mode = env.ACCESS_MODE ?? "compare";
     if (mode !== "compare" && mode !== "scope") return stop("STOP: inputs");
     const initial = mode === "scope";
-    const input = JSON.parse(
-      initial ? env.ACCESS_SCOPE_JSON : env.ACCESS_EXPECTED_JSON,
-    );
+    const discovering = !initial && discoveredWorker !== undefined;
+    const input = discovering
+      ? discoveredWorker
+      : JSON.parse(initial ? env.ACCESS_SCOPE_JSON : env.ACCESS_EXPECTED_JSON);
     const ready = initial
       ? equal(Object.keys(input).sort(), ["app_name", "hostname", "path"]) &&
         validScope(input)
-      : valid(input);
+      : discovering
+        ? input.path === "/" &&
+          text(input.hostname, hostname) &&
+          text(input.worker_id, /^[a-f0-9]{32}$/) &&
+          typeof input.confirmGoogleIdp === "function" &&
+          typeof input.auto_redirect === "boolean" &&
+          Number.isSafeInteger(input.precedence) &&
+          input.precedence >= 0 &&
+          verified(env, input)
+        : valid(input);
     if (
       env.ACCESS_REVIEWED !== "true" ||
       !ready ||
@@ -262,7 +273,13 @@ export async function audit(
     stage = "TARGET";
     const listed = one(
       apps.filter((a) =>
-        initial ? a.name === input.app_name : a.id === input.application_id,
+        initial
+          ? a.name === input.app_name
+          : discovering
+            ? a.destinations?.some?.(
+                (d) => d?.type === "worker" && d.worker_id === input.worker_id,
+              )
+            : a.id === input.application_id,
       ),
     );
     if (!listed) return stop("STOP: scope");
@@ -278,8 +295,24 @@ export async function audit(
           precedence: one(listed.policies)?.precedence,
           session_duration: listed.session_duration,
         }
-      : input;
+      : discovering
+        ? {
+            hostname: input.hostname,
+            path: input.path,
+            worker_id: input.worker_id,
+            precedence: input.precedence,
+            auto_redirect: input.auto_redirect,
+            google_idp_id: one(listed.allowed_idps),
+            app_name: listed.name,
+            application_id: listed.id,
+            policy_id: one(listed.policies)?.id,
+            session_duration: listed.session_duration,
+          }
+        : input;
     if (
+      (discovering &&
+        (!text(e.google_idp_id, uuid) ||
+          !input.confirmGoogleIdp(e.google_idp_id))) ||
       !text(e.policy_id, uuid) ||
       !checkedTarget(listed, e) ||
       !apps.every((a) => a.id === e.application_id || unrelated(a, e))
@@ -295,7 +328,7 @@ export async function audit(
       return stop("STOP: scope");
     const { result: policy } = await get(`policies/${e.policy_id}`);
     stage = "POLICY_CHECK";
-    if (initial) e.policy_name = policy.name;
+    if (initial || discovering) e.policy_name = policy.name;
     // A plan may accept an intentional duration diff, but the list and
     // detail must agree about the current app lifetime before planning.
     const compareDuration = initial
@@ -438,7 +471,12 @@ export async function audit(
       recordAppShape(shape);
     }
     if (!initial && review)
-      return review(policy, [one(listed.policies), one(app.policies)]);
+      return review(policy, [one(listed.policies), one(app.policies)], {
+        account,
+        expected: e,
+        listed,
+        app,
+      });
     return initial
       ? "SCOPE OK: 1 app, 1 IdP reference, 1 policy, 1 email; baseline not compared"
       : "MATCH: checked fields only";

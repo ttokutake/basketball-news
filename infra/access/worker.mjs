@@ -79,6 +79,7 @@ export async function lookup(env, request = fetch) {
     throw new Error();
   return {
     tag: result.id,
+    host,
     proof: digest(env, account, result.id, host, minute()),
   };
 }
