@@ -45,7 +45,7 @@ Cloudflare AccessのWorker単位の「All traffic」で画面とAPIを一括保�
 
 ローカルのE2Eは `pnpm build` と `pnpm exec playwright install chromium` のあとに実行します。E2Eのプレビューは `127.0.0.1:4189` で固定データを使うため、外部フィードの更新や稼働状況に左右されません。ポートが使用中なら `BASKETBALL_TEST_PORT` を設定します。
 
-Cloudflareの実設定を読み取らずに管理用コードを確認するには、`node --test scripts/check-workers-builds.test.mjs` と `node --test infra/access/audit.test.mjs` を実行します。どちらもモック応答を使うため、トークンは不要です。
+Cloudflareの実設定を読み取らずに管理用コードを確認するには、`node --test infra/workers-builds/check-workers-builds.test.mjs` と `node --test infra/access/audit.test.mjs` を実行します。どちらもモック応答を使うため、トークンは不要です。
 
 GitHub Actionsの `verify` は整形・lint、型チェック、単体・結合テストとカバレッジ、ビルド、Chromium E2Eをまとめます。PRではDependency Reviewも実行し、新たに追加・更新した依存の既知の脆弱性がHigh以上なら失敗します。CodeQLはTypeScript・JavaScriptとGitHub Actionsを解析します。依存はRenovateで更新し、通常の新規公開版にはpnpmでも3日の待機ルールを適用します。
 
