@@ -25,8 +25,6 @@ pnpm dev
 
 Workers Builds の宣言と検査コードは `infra/workers-builds/`、Access は `infra/access/` に置きます。`wrangler.jsonc` はルートに残します。
 
-移行PRでは、変更前の main が GitHub Contents API で旧パスを取得するため、ルートの `workers-builds.json` は新しい宣言への相対リンクです。編集は新パスだけで行います。移行後の PR 照合は新パスだけを読みます。移行時の push に限り、変更前に新パスがなければ旧宣言と新宣言の Git blob が同じ場合だけ受け付けます。移行後の main で照合が成功したら、互換リンクと旧宣言の読み取りを削除できます。
-
 1. GitHub の Settings → Environments で `cloudflare-read` と `cloudflare-production` を用意します。両方とも Deployment branches and tags は Selected、Branch は main のみにします。Cloudflare の同じ対象アカウントに限定したユーザー所有トークンを、読み取り用と書き込み用に1本ずつ使います。
    - リポジトリの Variable に `CLOUDFLARE_ACCOUNT_ID` を1つ登録します。`cloudflare-read` の Variable に `CLOUDFLARE_WORKER_TAG`（本番の tag）、Secret に `CLOUDFLARE_READ_TOKEN`（Workersの参照権限と Access: Apps and Policies Read）を登録します。
    - `cloudflare-production` の Secret に `CLOUDFLARE_WRITE_TOKEN`（Workers Builds Configuration Edit、Workers Metadata Read、Access: Apps and Policies Edit と Read）を登録します。アカウントIDとWorker tagは書き込み環境に重複登録しません。Workers Builds のデプロイ用トークンは別扱いです。
