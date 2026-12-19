@@ -12,14 +12,13 @@ const source: Source = {
   articlePathPrefix: "/articles/",
 };
 
-test("normalizes RSS and filters invalid URLs and Kyodo credits", () => {
+test("normalizes RSS and filters invalid URLs and dates", () => {
   const xml =
-    '<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>' +
+    "<rss><channel>" +
     [
       "<item><title><![CDATA[Game   report]]></title><link>https://example.com/articles/1#body</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><source>Local News</source></item>",
       "<item><title>Good report</title><link>https://example.com/articles/2</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate></item>",
       "<item><title>Bad date</title><pubDate>undated</pubDate></item>",
-      "<item><title>Kyodo report</title><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><dc:creator>共同通信</dc:creator></item>",
       "<item><title>Bad URL</title><link>not a URL</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate></item>",
       "<item><title>Outside</title><link>https://other.example.com/articles/1</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate></item>",
     ].join("") +
@@ -52,6 +51,29 @@ test("normalizes RSS and filters invalid URLs and Kyodo credits", () => {
     false,
   );
 });
+
+test.each(["共同通信", "Kyodo News"])(
+  "keeps articles credited to %s",
+  (credit) => {
+    const entries = ["source", "author", "dc:creator"].map(
+      (tag, index) =>
+        `<item><title>Report</title><link>https://example.com/articles/${index}</link>
+      <pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description>Body</description>
+      <${tag}>${credit}</${tag}></item>`,
+    );
+    const xml = `<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>${entries.join("")}</channel></rss>`;
+    const authors: (string | undefined)[] = [];
+    const items = parseFeed(xml, source, (_, _body, author) =>
+      authors.push(author),
+    );
+    expect(items.map((item) => item.publisher)).toEqual([
+      credit,
+      source.publisher,
+      source.publisher,
+    ]);
+    expect(authors).toEqual([undefined, credit, credit]);
+  },
+);
 
 test("serves both leagues and only known demo articles", async () => {
   const get = (path: string) => demo(new Request(`https://example.com${path}`));
