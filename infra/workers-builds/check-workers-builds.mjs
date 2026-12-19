@@ -1,9 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import declaration from "../workers-builds.json" with { type: "json" };
-
 import { fields, valid } from "./inspect-workers-builds.mjs";
+import declaration from "./workers-builds.json" with { type: "json" };
 
 function complete(page, count) {
   if (page === undefined) return true;
@@ -19,7 +18,7 @@ function complete(page, count) {
   );
 }
 
-function pushBaseline(env) {
+export function pushBaseline(env, cwd) {
   const before = env.BUILDS_BEFORE_SHA;
   const after = env.GITHUB_SHA;
   if (
@@ -34,12 +33,14 @@ function pushBaseline(env) {
     throw new Error();
   const git = (...args) =>
     execFileSync("git", args, {
+      cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
   if (git("rev-parse", "HEAD").trim() !== after) throw new Error();
   git("merge-base", "--is-ancestor", before, after);
-  return JSON.parse(git("show", `${before}:workers-builds.json`));
+  const path = "infra/workers-builds/workers-builds.json";
+  return JSON.parse(git("show", `${before}:${path}`));
 }
 
 export function validDeclaration(config) {
@@ -199,6 +200,17 @@ export async function check(
 async function cli(args) {
   if (args.length === 0 || (args.length === 1 && args[0] === "--apply"))
     return check(process.env, fetch, args[0] === "--apply");
+  if (args.length === 1 && args[0] === "--plan") {
+    try {
+      const baseline = pushBaseline(process.env);
+      if (!validDeclaration(baseline)) throw new Error();
+      const result = await check(process.env);
+      if (result.code === 1 && !baseline.expected) throw new Error();
+      return result;
+    } catch {
+      return { code: 2, message: "indeterminate: invalid baseline" };
+    }
+  }
   if (args.length === 2 && args[0] === "--proposal") {
     try {
       const proposal = JSON.parse(readFileSync(args[1], "utf8"));

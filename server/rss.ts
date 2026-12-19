@@ -125,15 +125,11 @@ export function parseFeed(
     const { title, link, pubDate, ...credits } = fields;
     fields = undefined;
     const time = Date.parse(pubDate);
-    const credit = [credits.source, credits.creator, credits.author]
-      .filter(Boolean)
-      .join(" ");
     if (
       (source.categories &&
         !source.categories.some((tag) => categories.has(tag))) ||
       !title?.trim() ||
-      !Number.isFinite(time) ||
-      /共同通信|Kyodo News/i.test(credit)
+      !Number.isFinite(time)
     )
       return;
     let url: URL;
