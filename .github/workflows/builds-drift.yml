@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - id: inspect
         run: |
-          configured=$(jq -r 'if .expected == null then false else true end' workers-builds.json)
+          configured=$(jq -r 'if .expected == null then false else true end' infra/workers-builds/workers-builds.json)
           echo "configured=$configured" >> "$GITHUB_OUTPUT"
           if [[ "$configured" == false ]]; then echo "No baseline. Live check skipped."; fi
   drift:
@@ -50,7 +50,7 @@ jobs:
             -f state=open -f base=main -f "head=${GITHUB_REPOSITORY%%/*}:$HEAD_BRANCH" \
             | jq -e --arg head "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" \
               '[.[] | select(.head.sha == $head and .head.repo.full_name == $repo and .base.repo.full_name == $repo and .base.ref == "main")] | length == 1' >/dev/null
-          for path in workers-builds.json infra/access/access.json; do
+          for path in infra/workers-builds/workers-builds.json infra/access/access.json; do
             file="$RUNNER_TEMP/proposal-${path##*/}"
             gh api "repos/$GITHUB_REPOSITORY/contents/$path" --method GET \
               -f "ref=$HEAD_SHA" -H "Accept: application/vnd.github.raw+json" > "$file"
@@ -60,8 +60,8 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_BUILDS_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
-        run: node scripts/inspect-workers-builds.mjs --mask-worker
-      - run: node scripts/check-workers-builds.mjs --proposal "$RUNNER_TEMP/proposal-workers-builds.json"
+        run: node infra/workers-builds/inspect-workers-builds.mjs --mask-worker
+      - run: node infra/workers-builds/check-workers-builds.mjs --proposal "$RUNNER_TEMP/proposal-workers-builds.json"
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_WORKER_TAG: ${{ vars.CLOUDFLARE_WORKER_TAG == env.VERIFIED_TAG && env.VERIFIED_TAG || 'invalid' }}
