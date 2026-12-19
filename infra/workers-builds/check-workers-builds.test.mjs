@@ -1,9 +1,22 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import declaration from "../workers-builds.json" with { type: "json" };
-import { check as run, validDeclaration } from "./check-workers-builds.mjs";
-
+import {
+  pushBaseline,
+  check as run,
+  validDeclaration,
+} from "./check-workers-builds.mjs";
 import { verifyWorker, workerIdentity } from "./inspect-workers-builds.mjs";
+import declaration from "./workers-builds.json" with { type: "json" };
 
 const config = {
   repository: "ttokutake/basketball-news",
@@ -37,6 +50,53 @@ test("validate checked-in declaration and reject unconfigured targets without IO
     }
   }
   assert.equal(calls, 0);
+});
+
+test("push baseline accepts only an unchanged move, then reads the new path exclusively", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "builds-layout-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const commit = () => {
+    git("add", "-A");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "--no-gpg-sign",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  const baseline = (before, after) =>
+    pushBaseline({ BUILDS_BEFORE_SHA: before, GITHUB_SHA: after }, cwd);
+  git("init", "-q", "--template=");
+  const old = join(cwd, "workers-builds.json");
+  const current = join(cwd, "infra/workers-builds/workers-builds.json");
+  writeFileSync(old, JSON.stringify(config));
+  const original = commit();
+  mkdirSync(join(cwd, "infra/workers-builds"), { recursive: true });
+  renameSync(old, current);
+  const moved = commit();
+  assert.deepEqual(baseline(original, moved), config);
+
+  const edited = structuredClone(config);
+  edited.expected.root_directory = "/edited";
+  writeFileSync(current, JSON.stringify(edited));
+  const changed = commit();
+  assert.deepEqual(baseline(moved, changed), config);
+  assert.throws(() => baseline(original, changed));
+  assert.throws(() => baseline(original, moved)); // stale HEAD
+
+  writeFileSync(old, JSON.stringify(config));
+  writeFileSync(current, "invalid");
+  const malformed = commit();
+  assert.deepEqual(baseline(changed, malformed), edited);
+  writeFileSync(current, JSON.stringify(config));
+  assert.throws(() => baseline(malformed, commit()));
 });
 
 const tag = "a".repeat(32);
