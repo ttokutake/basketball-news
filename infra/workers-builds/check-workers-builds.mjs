@@ -40,14 +40,7 @@ export function pushBaseline(env, cwd) {
   if (git("rev-parse", "HEAD").trim() !== after) throw new Error();
   git("merge-base", "--is-ancestor", before, after);
   const path = "infra/workers-builds/workers-builds.json";
-  if (git("ls-tree", before, "--", path))
-    return JSON.parse(git("show", `${before}:${path}`));
-
-  // Only the move itself may use the old path. Never combine it with an edit.
-  const legacy = `${before}:workers-builds.json`;
-  if (git("rev-parse", legacy) !== git("rev-parse", `${after}:${path}`))
-    throw new Error();
-  return JSON.parse(git("show", legacy));
+  return JSON.parse(git("show", `${before}:${path}`));
 }
 
 export function validDeclaration(config) {

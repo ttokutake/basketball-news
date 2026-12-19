@@ -52,7 +52,7 @@ test("validate checked-in declaration and reject unconfigured targets without IO
   assert.equal(calls, 0);
 });
 
-test("push baseline accepts only an unchanged move, then reads the new path exclusively", (t) => {
+test("push baseline only accepts the current path and exact checkout", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "builds-layout-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) =>
@@ -81,7 +81,7 @@ test("push baseline accepts only an unchanged move, then reads the new path excl
   mkdirSync(join(cwd, "infra/workers-builds"), { recursive: true });
   renameSync(old, current);
   const moved = commit();
-  assert.deepEqual(baseline(original, moved), config);
+  assert.throws(() => baseline(original, moved));
 
   const edited = structuredClone(config);
   edited.expected.root_directory = "/edited";
