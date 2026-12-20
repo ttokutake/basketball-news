@@ -19,11 +19,13 @@ test("CI validates the checked-in Access declaration with the workflow parser", 
   const raw = readFileSync(new URL("./access.json", import.meta.url), "utf8");
   assert.doesNotThrow(() => parseDeclaration(raw));
   const declared = JSON.parse(raw);
+  const duplicateVersion = `{\n  "version": 1,${raw.slice(1)}`;
+  assert.deepEqual(JSON.parse(duplicateVersion), declared);
   const edited = (patch) =>
     `${JSON.stringify({ ...declared, ...patch }, null, 2)}\n`;
   for (const text of [
     JSON.stringify(declared),
-    raw.replace("{", '{\n  "version": 1,'),
+    duplicateVersion,
     edited({ google_idp_selector: "invalid" }),
     edited({ app_hours: 0 }),
     edited({ policy_hours: 745 }),
