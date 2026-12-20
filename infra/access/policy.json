@@ -1,8 +1,0 @@
-{
-  "policy": "reviewed-single-worker",
-  "decision": "allow",
-  "include": "owner-only",
-  "require": "reviewed-google-idp",
-  "exclude": [],
-  "session_duration": "preserve"
-}

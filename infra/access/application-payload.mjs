@@ -1,7 +1,5 @@
 import { isDeepStrictEqual as equal } from "node:util";
-import { appDurationPlan } from "./application-intent.mjs";
-import { seconds } from "./policy-intent.mjs";
-import { documentedConnectionRules } from "./preserve.mjs";
+import { documentedConnectionRules, seconds } from "./preserve.mjs";
 
 // Only documented self-hosted request fields with a scalar/array shape we
 // can preserve. Do not guess whether an unknown response field is writable.
@@ -141,14 +139,7 @@ function project(app, expected, account, reject, workerPolicy) {
   const issues = [];
   if (link.account_id !== undefined && link.account_id !== account)
     issues.push("POLICY_LINK_ACCOUNT");
-  if (workerPolicy) {
-    issues.push(...workerLinkIssues(link, workerPolicy, account));
-  } else if (
-    issues.length ||
-    !Object.keys(link).every((key) => linkFields.has(key))
-  ) {
-    return reject("POLICY_LINK");
-  }
+  issues.push(...workerLinkIssues(link, workerPolicy, account));
 
   const body = {
     type: app.type,
@@ -184,104 +175,7 @@ function project(app, expected, account, reject, workerPolicy) {
   return issues.length ? reject(issues.join("_")) : body;
 }
 
-// Domain and Worker identity are independent in the read API. Classify
-// discrepancies without logging a value or trying to invent a PUT domain.
-function domainShape(app, hostname) {
-  if (!Object.hasOwn(app, "domain")) return "ABSENT";
-  const { domain } = app;
-  if (domain === hostname) return "EXACT";
-  return "OTHER";
-}
-
-// The no-write preflight uses the actual current value, even when no new
-// lifetime is configured. A valid snapshot is not authorization to send it.
-function projectSnapshot(listed, app, expected, account, report, workerPolicy) {
-  function reject(reason) {
-    report(reason);
-    return null;
-  }
-  if (seconds(app.session_duration) === null) return reject("DURATION");
-  let detailShape = "OK";
-  let listShape = "OK";
-  const before = project(
-    app,
-    expected,
-    account,
-    (code) => {
-      detailShape = code;
-      return null;
-    },
-    workerPolicy,
-  );
-  const inventory = project(
-    listed,
-    expected,
-    account,
-    (code) => {
-      listShape = code;
-      return null;
-    },
-    workerPolicy,
-  );
-  const detailDomain = domainShape(app, expected.hostname);
-  const listDomain = domainShape(listed, expected.hostname);
-  if (detailDomain !== "EXACT" || listDomain !== "EXACT") {
-    const agreement =
-      before && inventory
-        ? equal(before, inventory)
-          ? "SAME"
-          : "DIFFERENT"
-        : "UNPROVEN";
-    if (
-      workerPolicy &&
-      detailDomain === "ABSENT" &&
-      listDomain === "ABSENT" &&
-      agreement === "SAME"
-    )
-      return before;
-    return reject(
-      `DETAIL_DOMAIN_${detailDomain}_LIST_DOMAIN_${listDomain}_DETAIL_${detailShape}_LIST_${listShape}_REST_${agreement}`,
-    );
-  }
-  if (!before) return reject(`DETAIL_${detailShape}`);
-  if (!inventory) return reject(`LIST_${listShape}`);
-  return equal(before, inventory)
-    ? { ...before, domain: app.domain }
-    : reject("LIST_DETAIL_DISAGREE");
-}
-
-export function applicationSnapshot(
-  listed,
-  app,
-  expected,
-  account,
-  report = () => {},
-) {
-  return projectSnapshot(listed, app, expected, account, report);
-}
-
-export function applicationPayload(
-  desired,
-  listed,
-  app,
-  expected,
-  account,
-  report,
-) {
-  if (
-    appDurationPlan(desired, app.session_duration) !== "PLAN: APP_SHORTEN_ONLY"
-  )
-    return null;
-  const before = applicationSnapshot(listed, app, expected, account, report);
-  if (!before) return null;
-  return {
-    apply: { ...structuredClone(before), session_duration: desired },
-    restore: before,
-  };
-}
-
-// Read-only preparation for a same-value Worker-app probe. This path
-// never accepts a desired duration or manufactures a domain.
+// Only a domainless Worker with identical list/detail projections can be updated.
 export function workerPreserveDraft(
   listed,
   app,
@@ -291,8 +185,8 @@ export function workerPreserveDraft(
   report = () => {},
 ) {
   if (
-    domainShape(app, expected.hostname) !== "ABSENT" ||
-    domainShape(listed, expected.hostname) !== "ABSENT" ||
+    Object.hasOwn(app, "domain") ||
+    Object.hasOwn(listed, "domain") ||
     app.session_duration !== expected.session_duration ||
     listed.session_duration !== expected.session_duration ||
     seconds(app.session_duration) === null ||
@@ -304,34 +198,12 @@ export function workerPreserveDraft(
     report("WORKER_PRECONDITION_FAILED");
     return null;
   }
-  return projectSnapshot(listed, app, expected, account, report, policy);
-}
-
-/** Project a duration-only change using the verified Worker API body. */
-export function workerDurationPayload(
-  desired,
-  listed,
-  app,
-  expected,
-  account,
-  policy,
-  report,
-) {
-  if (
-    appDurationPlan(desired, app.session_duration) !== "PLAN: APP_SHORTEN_ONLY"
-  )
+  const reject = (reason) => {
+    report(reason);
     return null;
-  const before = workerPreserveDraft(
-    listed,
-    app,
-    expected,
-    account,
-    policy,
-    report,
-  );
-  if (!before) return null;
-  return {
-    apply: { ...structuredClone(before), session_duration: desired },
-    restore: before,
   };
+  const detail = project(app, expected, account, reject, policy);
+  if (!detail) return null;
+  const inventory = project(listed, expected, account, reject, policy);
+  return equal(detail, inventory) ? detail : reject("LIST_DETAIL_DISAGREE");
 }
