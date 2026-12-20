@@ -28,7 +28,6 @@ jobs:
           configured=$(jq -r 'if .expected == null then false else true end' infra/workers-builds/workers-builds.json)
           echo "configured=$configured" >> "$GITHUB_OUTPUT"
           if [[ "$configured" == false ]]; then echo "No baseline. Live check skipped."; fi
-  # After a history rewrite, plan stops before apply if the previous main tip is no longer an ancestor.
   plan:
     needs: declaration
     if: github.ref == 'refs/heads/main' && github.ref_protected && needs.declaration.outputs.configured == 'true'
