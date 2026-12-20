@@ -37,6 +37,8 @@ jobs:
         run: node --test infra/workers-builds/check-workers-builds.test.mjs
       - name: Lint and formatting
         run: pnpm lint
+      - name: Check for unused files
+        run: pnpm exec knip --files
       - name: Type check
         run: pnpm typecheck
       - name: Unit and integration tests with coverage
