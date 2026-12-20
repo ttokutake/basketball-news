@@ -15,9 +15,9 @@
 
 ## GitHub の登録値
 
-共有トークンの登録先は[ルート README](../../README.md)を参照してください。照合する本人メールは `ACCESS_OWNER_EMAIL` という Repository Secret 1個に登録します。照合と反映は同じ値を使い、ログには表示しません。アカウントIDは `CLOUDFLARE_ACCOUNT_ID` Repository Variable を共用します。旧の `ACCESS_EXPECTED_JSON` は移行後の定常処理では使いません。
+共有トークンの登録先は[ルート README](../../README.md)を参照してください。照合する本人メールは `ACCESS_OWNER_EMAIL` という Repository Secret 1個に登録します。照合と反映は同じ値を使い、ログには表示しません。アカウントIDは `CLOUDFLARE_ACCOUNT_ID` Repository Variable を共用します。
 
-切り替え後に残す設定用 Environment は `cloudflare-read` と `cloudflare-production` の2つです。旧 `cloudflare-builds-read`、`cloudflare-builds-production`、`cloudflare-access-read`、`cloudflare-access-production` は、新しいワークフローの照合成功後に削除できます。Cloudflareのデプロイ用トークンは別物なので変更しません。
+設定用 Environment は `cloudflare-read` と `cloudflare-production` の2つです。Cloudflareのデプロイ用トークンは別物なので変更しません。
 
 ## Google OAuth を作成・再設定するとき
 

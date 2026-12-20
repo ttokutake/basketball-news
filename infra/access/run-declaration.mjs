@@ -22,7 +22,7 @@ const assert = (condition) => {
   if (!condition) throw new Error("Invalid reconciliation context");
 };
 
-function parse(text) {
+export function parseDeclaration(text) {
   assert(text.length <= 1024);
   const parsed = JSON.parse(text);
   const { google_idp_selector: selector, ...desired } = parsed;
@@ -42,11 +42,11 @@ function pushPair() {
       !/^0+$/.test(env.ACCESS_BEFORE_SHA),
   );
   git("merge-base", "--is-ancestor", env.ACCESS_BEFORE_SHA, env.GITHUB_SHA);
-  const head = parse(readFileSync(path, "utf8"));
+  const head = parseDeclaration(readFileSync(path, "utf8"));
   const prior = git("ls-tree", env.ACCESS_BEFORE_SHA, "--", path).trim();
   return {
     before: prior
-      ? parse(git("show", `${env.ACCESS_BEFORE_SHA}:${path}`))
+      ? parseDeclaration(git("show", `${env.ACCESS_BEFORE_SHA}:${path}`))
       : head,
     head,
   };
@@ -80,8 +80,8 @@ async function main() {
       env.GITHUB_EVENT_NAME === "workflow_run" && process.argv.length === 4,
     );
     patch = {
-      before: parse(readFileSync(path, "utf8")),
-      head: parse(readFileSync(process.argv[3], "utf8")),
+      before: parseDeclaration(readFileSync(path, "utf8")),
+      head: parseDeclaration(readFileSync(process.argv[3], "utf8")),
     };
   } else {
     assert(
@@ -128,11 +128,13 @@ async function main() {
   });
 }
 
-try {
-  const result = await main();
-  console.log(result);
-  process.exitCode = result.startsWith("STOP:") ? 1 : 0;
-} catch {
-  console.error("STOP: ACCESS_RECONCILE_CONTEXT");
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    const result = await main();
+    console.log(result);
+    process.exitCode = result.startsWith("STOP:") ? 1 : 0;
+  } catch {
+    console.error("STOP: ACCESS_RECONCILE_CONTEXT");
+    process.exitCode = 1;
+  }
 }

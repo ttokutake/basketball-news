@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
 import { workerPreserveDraft } from "./application-payload.mjs";
-import { denied } from "./application-preserve.mjs";
 import { audit } from "./audit.mjs";
-import { seconds } from "./policy-intent.mjs";
 import { policyMembers, validMembers } from "./policy-members.mjs";
-import { backup, checked, fingerprint, restoreBody } from "./preserve.mjs";
+import {
+  backup,
+  checked,
+  policyPayload,
+  restoreBody,
+  seconds,
+} from "./preserve.mjs";
 import { lookup } from "./worker.mjs";
 
 const repo = "ttokutake/basketball-news";
@@ -122,107 +126,69 @@ function omitDuration({ session_duration: _, ...rest }) {
   return rest;
 }
 
-async function observe(env, declaration, request, { legacy = false, members }) {
+async function observe(env, declaration, request, members) {
   const account = env.ACCESS_ACCOUNT_ID;
-  const token = env.CLOUDFLARE_API_TOKEN;
-  const meta =
-    legacy && env.WORKER_PROOF
-      ? {
-          host,
-          tag: JSON.parse(env.ACCESS_EXPECTED_JSON).worker_id,
-          proof: env.WORKER_PROOF,
-        }
-      : await lookup(
-          {
-            ...env,
-            CLOUDFLARE_ACCOUNT_ID: account,
-            CLOUDFLARE_BUILDS_READ_TOKEN: token,
-          },
-          request,
-        );
+  const meta = await lookup(env, request);
   checked(meta.host === host);
-
-  const configured = legacy
-    ? undefined
-    : {
-        hostname: host,
-        path: declaration.path,
-        worker_id: meta.tag,
-        confirmGoogleIdp: (googleIdp) =>
-          googleSelector(account, googleIdp) === env.ACCESS_GOOGLE_IDP_SELECTOR,
-        precedence: declaration.precedence,
-        auto_redirect: declaration.auto_redirect,
-        acceptedIncludes: (include) => members.read(include) !== null,
-      };
-  let result;
-  await audit(
+  const { policy, expected, app, listed } = await audit(
+    { ...env, WORKER_PROOF: meta.proof },
     {
-      ...env,
-      ACCESS_MODE: "compare",
-      ACCESS_REVIEWED: "true",
-      WORKER_PROOF: meta.proof,
-      CLOUDFLARE_ACCESS_READ_TOKEN: token,
+      hostname: host,
+      path: declaration.path,
+      worker_id: meta.tag,
+      confirmGoogleIdp: (googleIdp) =>
+        googleSelector(account, googleIdp) === env.ACCESS_GOOGLE_IDP_SELECTOR,
+      precedence: declaration.precedence,
+      auto_redirect: declaration.auto_redirect,
+      acceptedIncludes: (include) => members.read(include) !== null,
     },
     request,
-    (policy, _links, { account: verifiedAccount, expected, app, listed }) => {
-      checked(
-        verifiedAccount === account &&
-          expected.worker_id === meta.tag &&
-          expected.hostname === host,
-      );
-      const appBody = workerPreserveDraft(
-        listed,
-        app,
-        expected,
-        account,
-        policy,
-      );
-      checked(appBody);
-      const scope = { repo, account, app: app.id, policy: policy.id };
-      const policyBody = fingerprint(
-        { account, policy: policy.id, sha: env.GITHUB_SHA },
-        policy,
-        members ? policy.include : undefined,
-      ).body;
-      const actual = make(
-        hours(app.session_duration),
-        hours(policy.session_duration),
-        expected.precedence,
-        expected.auto_redirect,
-        members?.read(policy.include),
-      );
-      const { include: _, ...fixedPolicy } = omitDuration(policyBody);
-      result = {
-        scope,
-        actual,
-        selector: googleSelector(account, expected.google_idp_id),
-        appBody,
-        policyBody,
-        fixed: hash([scope, omitDuration(appBody), fixedPolicy]),
-        // Meaningful even if a write is changed and changed back: compare both
-        // timestamps as returned by Cloudflare in the preflight and immediately before PUT.
-        before: hash([scope, actual, app, policy, listed]),
-      };
-      return "MATCH: SNAPSHOT";
-    },
-    "preserve",
-    { discoveredWorker: configured },
   );
-  checked(result);
-  return result;
+  checked(expected.worker_id === meta.tag && expected.hostname === host);
+  const appBody = workerPreserveDraft(listed, app, expected, account, policy);
+  checked(appBody);
+  const scope = { repo, account, app: app.id, policy: policy.id };
+  const policyBody = policyPayload(policy, expected.policy_id);
+  const actual = make(
+    hours(app.session_duration),
+    hours(policy.session_duration),
+    expected.precedence,
+    expected.auto_redirect,
+    members.read(policy.include),
+  );
+  const { include: _, ...fixedPolicy } = omitDuration(policyBody);
+  return {
+    scope,
+    actual,
+    appBody,
+    policyBody,
+    fixed: hash([scope, omitDuration(appBody), fixedPolicy]),
+    // Meaningful even if a write is changed and changed back: compare both
+    // timestamps as returned by Cloudflare in the preflight and immediately before PUT.
+    before: hash([scope, actual, app, policy, listed]),
+  };
 }
 
-export async function migrationDeclaration(env, request = fetch) {
-  // Use the existing reviewed private baseline exactly once to establish scope.
-  // Never emit OAuth/owner/Cloudflare identifiers from this export.
-  checked(credentials(env));
-  const { actual: declaration, selector } = await observe(
-    env,
-    undefined,
-    request,
-    { legacy: true },
-  );
-  return { declaration, selector };
+async function denied(request) {
+  for (const path of ["/", "/api/news"]) {
+    const r = await request(`https://${host}${path}`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(8000),
+      cache: "no-store",
+    });
+    let location;
+    try {
+      location = new URL(r.headers.get("location"));
+    } catch {
+      throw new Error("APP_ACCESS_REDIRECT");
+    }
+    checked(
+      [302, 303, 307, 308].includes(r.status) &&
+        location.protocol === "https:" &&
+        location.hostname.endsWith(".cloudflareaccess.com") &&
+        location.pathname.startsWith("/cdn-cgi/access/login/"),
+    );
+  }
 }
 
 function credentials(env) {
@@ -250,7 +216,7 @@ export async function planAccess(env, baseRaw, desiredRaw, request = fetch) {
   try {
     checked(credentials(env));
     const { base, desired, members } = declarations(env, baseRaw, desiredRaw);
-    const live = await observe(env, base, request, { members });
+    const live = await observe(env, base, request, members);
     const plan = threeWay(base, desired, live.actual);
     if (!plan.field) return plan;
     return {
@@ -305,7 +271,7 @@ export async function stageAccess(
 ) {
   protectedPush(env, reference);
   const { base, desired, members } = declarations(env, baseRaw, desiredRaw);
-  const state = await observe(env, base, request, { members });
+  const state = await observe(env, base, request, members);
   const plan = threeWay(base, desired, state.actual);
   checked(
     plan.field &&
@@ -330,7 +296,7 @@ export async function applyAccess(
     protectedPush(env, reference);
     checked(typeof confirmMain === "function" && Buffer.isBuffer(capsule));
     const { base, desired, members } = declarations(env, baseRaw, desiredRaw);
-    const first = await observe(env, base, request, { members });
+    const first = await observe(env, base, request, members);
     const plan = threeWay(base, desired, first.actual);
     if (!plan.field) return plan.status;
     checked(reference === planReference(env, base, desired, members, first));
@@ -346,7 +312,7 @@ export async function applyAccess(
         backupState(first, plan.field, reference),
       ),
     );
-    const last = await observe(env, base, request, { members });
+    const last = await observe(env, base, request, members);
     checked(last.before === first.before);
     await confirmMain();
     const app = plan.field === "app_hours";
@@ -384,7 +350,7 @@ export async function applyAccess(
     } catch {
       // The request may already have been committed. Only read from here.
     }
-    const observed = await observe(env, desired, request, { members });
+    const observed = await observe(env, desired, request, members);
     const confirmed =
       equal(observed.actual, desired) && observed.fixed === first.fixed;
     await denied(request);

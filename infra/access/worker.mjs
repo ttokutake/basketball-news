@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { appendFileSync } from "node:fs";
 
 const name = "basketball-news";
 const id = (v) => typeof v === "string" && /^[a-f0-9]{32}$/.test(v);
@@ -49,10 +48,7 @@ export function verified(env, e, now = minute()) {
 }
 
 export async function lookup(env, request = fetch) {
-  const {
-    CLOUDFLARE_ACCOUNT_ID: account,
-    CLOUDFLARE_BUILDS_READ_TOKEN: token,
-  } = env;
+  const { ACCESS_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = env;
   if (!id(account) || !token || !/^[^\s]+$/.test(token)) throw new Error();
   const response = await request(
     `https://api.cloudflare.com/client/v4/accounts/${account}/workers/workers/${name}`,
@@ -82,31 +78,4 @@ export async function lookup(env, request = fetch) {
     host,
     proof: digest(env, account, result.id, host, minute()),
   };
-}
-
-if (import.meta.main) {
-  try {
-    const env = process.env;
-    if (env.GITHUB_ACTIONS !== "true" || !env.GITHUB_ENV || !env.GITHUB_OUTPUT)
-      throw new Error();
-    if (process.argv[2] === "--lookup") {
-      const { tag, proof } = await lookup(env);
-      // Mask before the runner renders the next step's environment (as in Builds).
-      console.log(`::add-mask::${tag}`);
-      appendFileSync(
-        env.GITHUB_ENV,
-        `VERIFIED_TAG=${tag}\nPENDING_PROOF=${proof}\n`,
-      );
-    } else if (
-      process.argv[2] === "--confirm" &&
-      id(env.VERIFIED_TAG) &&
-      env.VERIFIED_TAG === env.REGISTERED_TAG &&
-      /^[a-f0-9]{64}$/.test(env.PENDING_PROOF)
-    ) {
-      appendFileSync(env.GITHUB_OUTPUT, `proof=${env.PENDING_PROOF}\n`);
-    } else throw new Error();
-  } catch {
-    console.error("STOP: WORKER");
-    process.exitCode = 1;
-  }
 }
