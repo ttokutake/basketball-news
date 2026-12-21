@@ -47,7 +47,7 @@ Cloudflare AccessのWorker単位の「All traffic」で画面とAPIを一括保�
 
 Cloudflareの実設定を読み取らずに管理用コードを確認するには、`node --test infra/workers-builds/check-workers-builds.test.mjs` と `node --test infra/access/audit.test.mjs` を実行します。どちらもモック応答を使うため、トークンは不要です。
 
-GitHub Actionsの `verify` は整形・lint、型チェック、単体・結合テストとカバレッジ、ビルド、Chromium E2Eをまとめます。PRではDependency Reviewも実行し、新たに追加・更新した依存の既知の脆弱性がHigh以上なら失敗します。CodeQLはTypeScript・JavaScriptとGitHub Actionsを解析します。依存はRenovateで更新し、通常の新規公開版にはpnpmでも3日の待機ルールを適用します。
+GitHub Actionsの `verify` は整形・lint、未使用ファイルの検出（`pnpm check:files`）、型チェック、単体・結合テストとカバレッジ、ビルド、Chromium E2Eをまとめます。PRではDependency Reviewも実行し、新たに追加・更新した依存の既知の脆弱性がHigh以上なら失敗します。CodeQLはTypeScript・JavaScriptとGitHub Actionsを解析します。依存はRenovateで更新し、通常の新規公開版にはpnpmでも3日の待機ルールを適用します。
 
 `main` へのPRには、必須チェック `verify` に加えて [CodeQL merge protection](https://github.com/ttokutake/basketball-news/rules/29561048) が適用されます。CodeQLの解析ジョブが成功しても、PRの変更で下記のしきい値に該当するアラートが検出されるとマージできません。解析中や結果が届いていない場合もマージは保留されます。
 

@@ -38,7 +38,7 @@ jobs:
       - name: Lint and formatting
         run: pnpm lint
       - name: Check for unused files
-        run: pnpm exec knip --files
+        run: pnpm check:files
       - name: Type check
         run: pnpm typecheck
       - name: Unit and integration tests with coverage
