@@ -1,5 +1,15 @@
+import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { ARTICLE_TTL } from "../src/news";
+
+test("Wrangler points to the tested Worker and built site", () => {
+  const { main, assets } = JSON.parse(readFileSync("wrangler.jsonc", "utf8"));
+  expect(realpathSync(main)).toBe(realpathSync("server/worker.ts"));
+  expect(realpathSync(join(assets.directory, "index.html"))).toBe(
+    realpathSync("dist/index.html"),
+  );
+});
 
 test("opens and refreshes an in-app article at mobile width", async ({
   page,
