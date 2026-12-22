@@ -248,6 +248,99 @@ function reconcileFixture() {
   return { ...f, requests, request, baseline, raw };
 }
 
+function addPeer(f) {
+  const peer = {
+    ...f.app,
+    id: id(5),
+    destinations: [{ type: "worker", worker_id: "c".repeat(32) }],
+    policies: [{ id: id(6), precedence: 1 }],
+  };
+  f.apps.push(peer);
+  f.info.count = f.info.total_count = f.apps.length;
+  return peer;
+}
+
+test("a separate Worker-only app leaves the verified target unchanged", async () => {
+  const f = reconcileFixture();
+  const base = f.raw(f.baseline);
+  const before = await planAccess(f.env, base, base, f.request);
+  assert.deepEqual(before, { status: "MATCH: DECLARED", field: null });
+  const calls = f.requests.splice(0);
+  addPeer(f);
+  assert.deepEqual(await planAccess(f.env, base, base, f.request), before);
+  assert.deepEqual(f.requests, calls);
+  assert.ok(f.requests.every(([, method]) => method === "GET"));
+});
+
+for (const [name, mutate] of Object.entries({
+  "same Worker": (p) => {
+    p.destinations[0].worker_id = metadata.id;
+  },
+  "invalid ID": (p) => {
+    p.destinations[0].worker_id = "other";
+  },
+  "account-wide": (p) => {
+    p.destinations = [{ type: "all_workers" }];
+  },
+  "unknown field": (p) => {
+    p.destinations[0].extra = true;
+  },
+  "unknown route": (p) => {
+    p.routes = ["*"];
+  },
+  "same host": (p, f) => {
+    p.domain = f.expected.hostname;
+  },
+  "same path": (p, f) => {
+    p.destinations[0].uri = `${f.expected.hostname}/admin`;
+  },
+  wildcard: (p) => {
+    p.self_hosted_domains = ["*.workers.dev"];
+  },
+  mixed: (p) => {
+    p.destinations.push({ type: "public", uri: "other.example.org" });
+  },
+  "duplicate peer": (_, f) => {
+    const other = addPeer(f);
+    other.id = id(7);
+    other.policies = [{ id: id(8) }];
+  },
+  "unknown policy field": (p) => {
+    p.policies[0].unknown = true;
+  },
+  "shared peer count": (p) => {
+    p.policies[0].app_count = 2;
+  },
+  "conflicting policy alias": (p, f) => {
+    p.policies[0].uid = f.expected.policy_id;
+  },
+  "shared policy": (p, f) => {
+    p.policies = f.app.policies;
+  },
+  "no policy": (p) => {
+    p.policies = [];
+  },
+  "foreign account": (p) => {
+    p.policies[0].account_id = "d".repeat(32);
+  },
+  "shared target count": (_, f) => {
+    f.policy.app_count = 2;
+  },
+  "different login": (_, f) => {
+    f.policy.require = [];
+  },
+})) {
+  test(`stop on ambiguous Worker inventory: ${name}`, async () => {
+    const f = reconcileFixture();
+    mutate(addPeer(f), f);
+    const base = f.raw(f.baseline);
+    const change = f.raw({ ...f.baseline, app_hours: 23 });
+    const plan = await planAccess(f.env, base, change, f.request);
+    assert.deepEqual(plan, { status: "STOP: ACCESS_SCOPE_OR_SCHEMA" });
+    assert.ok(f.requests.every(([, method]) => method === "GET"));
+  });
+}
+
 for (const [name, mutate] of Object.entries({
   "ambiguous Worker binding": (f) => {
     f.apps.push({ ...f.app, id: id(5) });
