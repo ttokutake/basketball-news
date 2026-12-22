@@ -56,6 +56,35 @@ const linkFields = new Set([
   "purpose_justification_required",
 ]);
 
+function knownOption(key, value) {
+  return (
+    (booleans.has(key) && typeof value === "boolean") ||
+    (strings.has(key) && typeof value === "string") ||
+    ((key === "custom_pages" || key === "tags") &&
+      Array.isArray(value) &&
+      value.every((page) => typeof page === "string"))
+  );
+}
+
+export function knownWorkerShape(app, link) {
+  return (
+    Object.entries(app).every(
+      ([key, value]) => core.has(key) || knownOption(key, value),
+    ) &&
+    Object.keys(link).every(
+      (key) =>
+        linkFields.has(key) ||
+        [
+          "created_at",
+          "updated_at",
+          "uid",
+          "session_duration",
+          "connection_rules",
+        ].includes(key),
+    )
+  );
+}
+
 // The embedded policy is a read projection. Only known transport metadata
 // can be dropped; unknown authorization settings cannot be treated as noise.
 function readTimestamp(value) {
@@ -160,13 +189,7 @@ function project(app, expected, account, reject, workerPolicy) {
   };
   for (const [key, value] of Object.entries(app)) {
     if (core.has(key)) continue;
-    if (
-      (booleans.has(key) && typeof value === "boolean") ||
-      (strings.has(key) && typeof value === "string") ||
-      ((key === "custom_pages" || key === "tags") &&
-        Array.isArray(value) &&
-        value.every((page) => typeof page === "string"))
-    ) {
+    if (knownOption(key, value)) {
       body[key] = structuredClone(value);
       continue;
     }
