@@ -43,17 +43,51 @@ export function pushBaseline(env, cwd) {
   return JSON.parse(git("show", `${before}:${path}`));
 }
 
-export function validDeclaration(config) {
+const withPreviews = { ...fields, previews_enabled: "boolean" };
+
+export function validDeclaration(config, schema = fields) {
   return (
     config?.repository === "ttokutake/basketball-news" &&
     Object.keys(config).length === 2 &&
     (config.expected === null ||
       (!!config.expected &&
-        Object.keys(config.expected).length === Object.keys(fields).length &&
-        Object.entries(fields).every(([key, type]) =>
+        Object.keys(config.expected).length === Object.keys(schema).length &&
+        Object.entries(schema).every(([key, type]) =>
           valid(config.expected[key], type),
         )))
   );
+}
+
+const unknown = (reason) => ({
+  code: 2,
+  message: `indeterminate: ${reason}`,
+});
+const httpError = (status) =>
+  unknown(
+    Number.isInteger(status) && status >= 100 && status <= 599
+      ? `HTTP ${status}`
+      : "invalid response",
+  );
+
+async function readPreviews(request, workerUrl, options, tag, repository) {
+  const response = await request(workerUrl, options);
+  if (response.status !== 200) return httpError(response.status);
+  const { success, result, errors } = await response.json();
+  if (
+    success !== true ||
+    (errors !== undefined && (!Array.isArray(errors) || errors.length))
+  )
+    return unknown("invalid Worker settings response");
+  const repo = result?.git_repository;
+  if (typeof result?.previews_enabled !== "boolean")
+    return unknown("missing or invalid previews_enabled");
+  if (
+    (result.script_tag !== undefined && result.script_tag !== tag) ||
+    repo?.provider_type !== "github" ||
+    `${repo.provider_account_name}/${repo.repo_name}` !== repository
+  )
+    return unknown("Worker build repository or tag mismatch");
+  return result.previews_enabled;
 }
 
 export async function check(
@@ -64,23 +98,21 @@ export async function check(
   config = declaration,
   proposal,
 ) {
-  const unknown = (reason) => ({
-    code: 2,
-    message: `indeterminate: ${reason}`,
-  });
   if (!validDeclaration(config) || !config.expected)
     return unknown("missing or invalid declaration");
+  const enrolling =
+    !apply &&
+    validDeclaration(proposal, withPreviews) &&
+    isDeepStrictEqual(proposal.expected, {
+      ...config.expected,
+      previews_enabled: false,
+    });
   if (
+    !enrolling &&
     proposal !== undefined &&
     (apply || !validDeclaration(proposal) || !proposal.expected)
   )
     return unknown("invalid proposal");
-  const httpError = (status) =>
-    unknown(
-      Number.isInteger(status) && status >= 100 && status <= 599
-        ? `HTTP ${status}`
-        : "invalid response",
-    );
   const {
     CLOUDFLARE_ACCOUNT_ID: account,
     CLOUDFLARE_WORKER_TAG: tag,
@@ -107,14 +139,14 @@ export async function check(
     const baseline = apply ? loadBaseline(env) : null;
     if (apply && (!validDeclaration(baseline) || !baseline.expected))
       return unknown("invalid baseline");
-    const response = await request(
-      `https://api.cloudflare.com/client/v4/accounts/${account}/builds/workers/${tag}/triggers`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        redirect: "error",
-        signal: AbortSignal.timeout(20000),
-      },
-    );
+    const workerUrl = `https://api.cloudflare.com/client/v4/accounts/${account}/builds/workers/${tag}`;
+    const getOptions = () => ({
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(20000),
+    });
+    const response = await request(`${workerUrl}/triggers`, getOptions());
     if (response.status !== 200) return httpError(response.status);
     const { success, result, result_info } = await response.json();
     if (
@@ -149,6 +181,22 @@ export async function check(
           return unknown("unexpected drift");
         drift.push(field);
       }
+    }
+    if (enrolling) {
+      const enabled = await readPreviews(
+        request,
+        workerUrl,
+        getOptions(),
+        tag,
+        config.repository,
+      );
+      if (typeof enabled !== "boolean") return enabled;
+      if (enabled || drift.length)
+        return unknown("initial registration must match live settings");
+      return {
+        code: 0,
+        message: "live/main: match; live/PR: match; previews_enabled=false",
+      };
     }
     if (apply && drift.length) {
       const id = matches[0].trigger_uuid;

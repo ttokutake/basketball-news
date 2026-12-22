@@ -515,3 +515,69 @@ test("invalid proposals and attempts to combine proposal and apply make no reque
     assert.equal(reads, 0);
   }
 });
+
+const enrolled = {
+  ...config,
+  expected: { ...config.expected, previews_enabled: false },
+};
+function workerSettings(enabled) {
+  return {
+    success: true,
+    result: {
+      script_tag: tag,
+      git_repository: fixture().result[0].repo_connection,
+      previews_enabled: enabled,
+      production_settings: { environment_variables: { value: "private" } },
+    },
+  };
+}
+
+for (const [label, value] of Object.entries({
+  disabled: false,
+  enabled: true,
+  missing: undefined,
+  invalid: "false",
+  forbidden: 403,
+  wrongRepo: false,
+  stale: false,
+  combined: false,
+})) {
+  test(`register previews read-only: ${label}`, async () => {
+    const candidate = structuredClone(enrolled);
+    const payload = fixture();
+    const settings = workerSettings(value);
+    if (label === "wrongRepo")
+      settings.result.git_repository.repo_name = "other";
+    if (label === "stale") payload.result[0].build_command = "private";
+    if (label === "combined") candidate.expected.build_command = "private";
+    const calls = [];
+    const result = await run(
+      env,
+      (url, options) => {
+        calls.push([url, options.method, options.redirect]);
+        if (url.endsWith("/triggers")) return Response.json(payload);
+        if (value === 403) return new Response("private", { status: 403 });
+        return Response.json(settings);
+      },
+      false,
+      undefined,
+      config,
+      candidate,
+    );
+    assert.equal(result.code, label === "disabled" ? 0 : 2);
+    assert.doesNotMatch(result.message, /private|fixture/);
+    assert.equal(result.update, undefined);
+    assert.ok(
+      calls.every(
+        ([, method, redirect]) => method === "GET" && redirect === "error",
+      ),
+    );
+    if (label === "disabled") {
+      assert.equal(calls.length, 2);
+      assert.equal(
+        calls[1][0],
+        `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/builds/workers/${tag}`,
+      );
+    }
+  });
+}
