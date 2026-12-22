@@ -1,4 +1,5 @@
 import { isDeepStrictEqual as equal } from "node:util";
+import { knownWorkerShape } from "./application-payload.mjs";
 import { checked } from "./preserve.mjs";
 import { verified } from "./worker.mjs";
 
@@ -30,8 +31,7 @@ function target(app, e, env) {
   );
 }
 
-function unrelated(app, e) {
-  // Unknown routes, wildcard matches and other Worker bindings need manual review.
+function unrelated(app, e, account, workerIds) {
   if (
     app.type !== "self_hosted" ||
     !Array.isArray(app.destinations) ||
@@ -43,6 +43,28 @@ function unrelated(app, e) {
     )
   )
     return false;
+  // Only an exact single-Worker binding is disjoint by ID alone.
+  const dest = one(app.destinations);
+  if (dest?.type === "worker") {
+    const id = dest.worker_id;
+    const link = one(app.policies);
+    if (
+      !text(id, /^[a-f0-9]{32}$/) ||
+      workerIds.has(id) ||
+      !equal(dest, { type: "worker", worker_id: id }) ||
+      Object.hasOwn(app, "domain") ||
+      Object.hasOwn(app, "self_hosted_domains") ||
+      (app.uid !== undefined && app.uid !== app.id) ||
+      !link ||
+      (link.uid !== undefined && link.uid !== link.id) ||
+      (link.account_id !== undefined && link.account_id !== account) ||
+      (link.app_count !== undefined && link.app_count !== 1) ||
+      !knownWorkerShape(app, link)
+    )
+      return false;
+    workerIds.add(id);
+    return true;
+  }
   const separate = (uri) =>
     typeof uri === "string" &&
     hostname.test(uri.split("/")[0]) &&
@@ -159,6 +181,7 @@ export async function audit(env, input, request) {
     policy_id: one(listed.policies)?.id,
     session_duration: listed.session_duration,
   };
+  const workerIds = new Set([expected.worker_id]);
   checked(
     text(expected.google_idp_id, uuid) &&
       input.confirmGoogleIdp(expected.google_idp_id) &&
@@ -167,7 +190,9 @@ export async function audit(env, input, request) {
       text(expected.session_duration, /^(?:\d+(?:ms|s|m|h))+$/) &&
       target(listed, expected, env) &&
       apps.every(
-        (a) => a.id === expected.application_id || unrelated(a, expected),
+        (a) =>
+          a.id === expected.application_id ||
+          unrelated(a, expected, account, workerIds),
       ),
   );
   const { result: app } = await get(`apps/${expected.application_id}`);
