@@ -1,4 +1,6 @@
 import { SaxesParser } from "saxes";
+import { embeddedImage, type FeedImage, mediaImage } from "./feed-image";
+import { feedText } from "./feed-text";
 import type { Headline } from "./news";
 
 export type FeedResult = { title: string; items: Headline[] };
@@ -53,6 +55,9 @@ export function parseSubscription(xml: string, source: string): FeedResult {
   let english = false;
   let entry:
     | {
+        images: FeedImage[];
+        content: string;
+        summary: string;
         title: string;
         link: string;
         date: string;
@@ -90,6 +95,9 @@ export function parseSubscription(xml: string, source: string): FeedResult {
       name === (atom ? "entry" : "item")
     ) {
       entry = {
+        images: [],
+        content: "",
+        summary: "",
         title: "",
         link: "",
         date: "",
@@ -97,6 +105,10 @@ export function parseSubscription(xml: string, source: string): FeedResult {
         english: stack.at(-1)?.english ?? false,
         base: stack.at(-1)?.base ?? source,
       };
+    }
+    if (entry && entry.images.length < 16) {
+      const image = mediaImage(tag, stack.at(-1)?.base ?? source);
+      if (image) entry.images.push(image);
     }
     if (entry && stack.length === (atom ? 3 : 4) && name === "link") {
       if (
@@ -121,6 +133,8 @@ export function parseSubscription(xml: string, source: string): FeedResult {
     }
     if (!entry || stack.length !== (atom ? 3 : 4)) return;
     if (field === "title") entry.title += value;
+    if (field === (atom ? "summary" : "description")) entry.summary += value;
+    if (field === (atom ? "content" : "encoded")) entry.content += value;
     if (!atom && field === "link") entry.link += value;
     if (field === (atom ? "published" : "pubDate")) entry.date += value;
     if (field === "updated" || field === "date") entry.updated += value;
@@ -147,13 +161,23 @@ export function parseSubscription(xml: string, source: string): FeedResult {
     }
     if (seen.has(url)) return;
     seen.add(url);
+    const origins = [new URL(source).origin, new URL(url).origin];
+    const images = item.images.filter((image) =>
+      origins.includes(new URL(image.url).origin),
+    );
+    const thumbnailUrl =
+      images.find((image) => image.thumbnail)?.url ??
+      images[0]?.url ??
+      embeddedImage(origins, item.content, url) ??
+      embeddedImage(origins, item.summary, url);
     const time = Date.parse(item.date.trim() || item.updated.trim());
     items.push({
       id: `feed:${url}`,
       url,
       title: headline,
       publisher: "",
-      external: true,
+      summary: feedText(item.content, 8000) || feedText(item.summary, 8000),
+      thumbnailUrl,
       publishedAt: Number.isFinite(time) ? new Date(time).toISOString() : "",
       language: item.english ? "en" : undefined,
     });

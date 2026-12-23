@@ -31,7 +31,7 @@ test("only public HTTPS domain names and minimal feed options", () => {
   ])
     expect(() => feedUrl(url)).toThrow();
 });
-test("only valid feeds, relative links, text-only headlines, no body, no duplicate or unsafe links", () => {
+test("only valid feeds, relative links, text-only headlines and details, no duplicate or unsafe links", () => {
   const atom =
     '<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en" xml:base="https://news.example.org/posts/"><title>Daily</title><entry><title>Title</title><link rel="self" href="/feed"/><link href="1"/><updated>2026-01-02T00:00:00Z</updated><content>hidden</content></entry><entry><title>same</title><link href="1#frag"/></entry><entry><title>bad</title><link href="javascript:alert(1)"/></entry></feed>';
   const parsed = parseSubscription(atom, feed);
@@ -42,8 +42,9 @@ test("only valid feeds, relative links, text-only headlines, no body, no duplica
     language: "en",
     url: "https://news.example.org/posts/1",
     publishedAt: "2026-01-02T00:00:00.000Z",
+    summary: "hidden",
   });
-  expect(JSON.stringify(parsed)).not.toContain("hidden");
+  expect(JSON.stringify(parsed)).not.toContain("<content>");
   for (const body of [
     "<html/>",
     "<rss/>",
@@ -87,4 +88,45 @@ test("direct requests use CORS without a referrer or credentials", async () => {
       redirect: "manual",
     }),
   );
+});
+
+test("accepts publisher media, rejects private origins, pixels, credentials and active content", () => {
+  const entries = [
+    '<media:content url="/large.webp"/><media:thumbnail url="/thumb.jpg"/>',
+    '<media:content medium="image" url="https://news.example.org/story.png"/>',
+    '<media:thumbnail width="1" url="/pixel"/><enclosure type="image/jpeg" url="/actual"/>',
+    '<description><![CDATA[<p>Text &amp; more</p><script>evil</script><iframe>ad</iframe><img src="pic.jpg" onerror="evil()">]]></description>',
+    ...[
+      "http://feeds.example.org/x",
+      "https://u:p@feeds.example.org/x",
+      "https://127.0.0.1/x",
+      "https://feeds.example.org:8000/x",
+      "https://other.example.org/x",
+      "data:image/png,abc",
+      "javascript:alert(1)",
+    ].map((url) => `<media:thumbnail url="${url}"/>`),
+  ];
+  const rss = `<rss xmlns:media="http://search.yahoo.com/mrss/"><channel>${entries.map((content, i) => `<item><title>News</title><link>https://news.example.org/articles/${i}</link>${content}</item>`).join("")}</channel></rss>`;
+  const { items } = parseSubscription(rss, feed);
+  expect(items).toHaveLength(entries.length);
+  expect(items.slice(0, 4).map((i) => i.thumbnailUrl)).toEqual([
+    "https://feeds.example.org/thumb.jpg",
+    "https://news.example.org/story.png",
+    "https://feeds.example.org/actual",
+    "https://news.example.org/articles/pic.jpg",
+  ]);
+  expect(items[3].summary).toBe("Text & more");
+  expect(items.slice(4).every((i) => !i.thumbnailUrl)).toBe(true);
+  expect(JSON.stringify(items)).not.toMatch(/evil|iframe|<img/);
+});
+test("Atom image enclosures do not replace the article link or duplicate its summary", () => {
+  const data = parseSubscription(
+    `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>New</title><link rel="enclosure" type="image/jpeg" href="/image"/><link href="/article"/><summary>short</summary><content type="html">&lt;p&gt;one&lt;/p&gt;&lt;p&gt;two&lt;/p&gt;</content></entry></feed>`,
+    feed,
+  );
+  expect(data.items[0]).toMatchObject({
+    url: "https://feeds.example.org/article",
+    thumbnailUrl: "https://feeds.example.org/image",
+    summary: "one\ntwo",
+  });
 });

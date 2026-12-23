@@ -1,18 +1,11 @@
 {
-  "name": "basketball-news",
+  "name": "rss-feed-reader",
   "compatibility_date": "2026-12-05",
   "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "preview_urls": false,
   "main": "./server/worker.ts",
-  "observability": {
-    "logs": {
-      "enabled": true,
-      "persist": true,
-      "invocation_logs": false
-    },
-    "traces": { "enabled": false }
-  },
+  "observability": { "enabled": false },
   "previews": {
     "observability": { "enabled": false, "traces": { "enabled": false } }
   },

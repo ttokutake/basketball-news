@@ -239,20 +239,6 @@ footer {
   margin-left: auto;
   padding-bottom: 4px;
 }
-.headlines .external {
-  display: block;
-  font-weight: 700;
-  color: inherit;
-  padding: 0.5rem 0;
-  overflow-wrap: anywhere;
-  text-decoration: none;
-}
-.external span {
-  color: #254f91;
-}
-.external:hover {
-  text-decoration: underline;
-}
 .metadata,
 [role="status"],
 .feeds {

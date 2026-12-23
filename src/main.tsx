@@ -141,8 +141,15 @@ const defaultArticleImage = {
   alt: "バスケットボールのイメージ画像",
 };
 
-function ArticleImage({ image }: { image: NonNullable<Article["image"]> }) {
+function ArticleImage({
+  image,
+  optional,
+}: {
+  image: NonNullable<Article["image"]>;
+  optional?: boolean;
+}) {
   const [failed, setFailed] = useState(false);
+  if (failed && optional) return null;
   const selected = failed ? defaultArticleImage : image;
   return (
     <img
@@ -155,7 +162,13 @@ function ArticleImage({ image }: { image: NonNullable<Article["image"]> }) {
   );
 }
 
-function HeadlineThumbnail({ url }: { url?: string }) {
+function HeadlineThumbnail({
+  url,
+  optional,
+}: {
+  url?: string;
+  optional?: boolean;
+}) {
   const slot = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -175,6 +188,7 @@ function HeadlineThumbnail({ url }: { url?: string }) {
     return () => observer.disconnect();
   }, []);
 
+  if (optional && (failed || !url)) return null;
   const src = failed
     ? defaultArticleImage.url
     : (url ?? defaultArticleImage.url);
@@ -183,6 +197,7 @@ function HeadlineThumbnail({ url }: { url?: string }) {
       {visible && (
         <img
           src={src}
+          loading="lazy"
           alt=""
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
@@ -192,23 +207,43 @@ function HeadlineThumbnail({ url }: { url?: string }) {
   );
 }
 
-function ArticleView({ item }: { item: Headline }) {
-  const [showOriginal, setShowOriginal] = useState(false);
-  const canTranslate = useTranslationAvailable() && item.language === "en";
-  const translate = canTranslate && !showOriginal;
+function LocalArticle({ item }: { item: Headline }) {
   const article = useResource<Article>(
     `/api/articles/${encodeURIComponent(item.id)}`,
     ARTICLE_TTL,
     undefined,
     decodeArticle,
   );
+  return <ArticleView item={item} article={article} />;
+}
+
+function hasFeedDetail(item: Headline) {
+  return item.summary !== undefined || item.external === true;
+}
+
+function ArticleView({
+  item,
+  article,
+}: {
+  item: Headline;
+  article?: ReturnType<typeof useResource<Article>>;
+}) {
+  const [showOriginal, setShowOriginal] = useState(false);
+  const canTranslate = useTranslationAvailable() && item.language === "en";
+  const translate = canTranslate && !showOriginal;
+  const paragraphs =
+    article?.value?.paragraphs ??
+    item.summary?.split("\n").filter(Boolean) ??
+    [];
   const image =
-    article.value?.image ??
-    (article.status === "loading"
+    article?.value?.image ??
+    (article?.status === "loading"
       ? undefined
       : item.thumbnailUrl
         ? { url: item.thumbnailUrl, alt: "" }
-        : defaultArticleImage);
+        : article
+          ? defaultArticleImage
+          : undefined);
   return (
     <article>
       <h2>
@@ -222,15 +257,18 @@ function ArticleView({ item }: { item: Headline }) {
         />
       )}
       <Metadata item={item} />
-      <RequestStatus {...article} />
-      {article.value?.author && (
+      {article && <RequestStatus {...article} />}
+      {article?.value?.author && (
         <p className="metadata">著者 {article.value.author}</p>
       )}
-      {article.value?.fromRss && (
+      {(article?.value?.fromRss || (!article && paragraphs.length > 0)) && (
         <p className="metadata">RSS配信分を表示しています。</p>
       )}
-      {image && <ArticleImage key={image.url} image={image} />}
-      {article.value?.paragraphs.map((paragraph, index, paragraphs) => (
+      {image && (
+        <ArticleImage key={image.url} image={image} optional={!article} />
+      )}
+      {!article && !paragraphs.length && <p>本文は配信元でご覧ください。</p>}
+      {paragraphs.map((paragraph, index, paragraphs) => (
         <p
           key={
             paragraph +
@@ -243,7 +281,7 @@ function ArticleView({ item }: { item: Headline }) {
         </p>
       ))}
       <footer>
-        <a href={item.url}>
+        <a href={item.url} rel="noreferrer">
           配信元で記事を読む <span aria-hidden="true">↗</span>
         </a>
       </footer>
@@ -450,29 +488,21 @@ function NewsView({
             {item.id === boundary && (
               <div className="list-boundary">ここから前回の一覧</div>
             )}
-            {item.external ? (
-              <a className="external" href={item.url} rel="noreferrer">
+            <button type="button" onClick={() => open(item)}>
+              {(item.thumbnailUrl || !hasFeedDetail(item)) && (
+                <HeadlineThumbnail
+                  key={item.thumbnailUrl}
+                  url={item.thumbnailUrl}
+                  optional={hasFeedDetail(item)}
+                />
+              )}
+              <span>
                 <TranslatedText
                   text={item.title}
                   enabled={translate && item.language === "en"}
                 />
-                <span aria-hidden="true"> ↗</span>
-              </a>
-            ) : (
-              <button type="button" onClick={() => open(item)}>
-                <HeadlineThumbnail
-                  key={item.thumbnailUrl}
-                  url={item.thumbnailUrl}
-                />
-
-                <span>
-                  <TranslatedText
-                    text={item.title}
-                    enabled={translate && item.language === "en"}
-                  />
-                </span>
-              </button>
-            )}
+              </span>
+            </button>
             <Metadata item={item} />
           </li>
         ))}
@@ -528,7 +558,17 @@ function App() {
     return () => window.removeEventListener("popstate", restore);
   }, []);
 
+  const listPosition = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (article) window.scrollTo(0, 0);
+    else if (listPosition.current !== undefined) {
+      window.scrollTo(0, listPosition.current);
+      listPosition.current = undefined;
+    }
+  }, [article]);
+
   function openArticle(item: Headline) {
+    listPosition.current = window.scrollY;
     alignment?.stop();
     history.pushState({ basketballArticle: item }, "");
     setArticle(item);
@@ -536,68 +576,70 @@ function App() {
 
   return (
     <main>
-      {article ? (
-        <ArticleView key={article.id} item={article} />
-      ) : (
-        <>
-          <header className="reader-header">
-            <nav aria-label="メイン">
-              <a href="#news" aria-current={!manage ? "page" : undefined}>
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <rect x="3" y="4" width="18" height="16" rx="2" />
-                  <path d="M7 9h10M7 13h10M7 17h6" />
-                </svg>
-                記事一覧
-              </a>
-              <a href="#feeds" aria-current={manage ? "page" : undefined}>
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="5" cy="19" r="1.5" fill="currentColor" />
-                  <path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16" />
-                </svg>
-                フィード管理
-              </a>
-            </nav>
-            {!manage && (
-              <LanguageControl
-                original={showOriginal}
-                onChange={setShowOriginal}
-              />
-            )}
-          </header>
-          {manage ? (
-            <FeedManager
-              feeds={feeds}
-              failed={failed}
-              onChange={(next) => {
-                alignment?.stop();
-                setFeeds(next);
-                setPrevious(undefined);
-                setFailed((current) =>
-                  current.filter((url) => next.some((f) => f.url === url)),
-                );
-              }}
+      {article &&
+        (hasFeedDetail(article) ? (
+          <ArticleView key={article.id} item={article} />
+        ) : (
+          <LocalArticle key={article.id} item={article} />
+        ))}
+      <div hidden={Boolean(article)}>
+        <header className="reader-header">
+          <nav aria-label="メイン">
+            <a href="#news" aria-current={!manage ? "page" : undefined}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M7 9h10M7 13h10M7 17h6" />
+              </svg>
+              記事一覧
+            </a>
+            <a href="#feeds" aria-current={manage ? "page" : undefined}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="5" cy="19" r="1.5" fill="currentColor" />
+                <path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16" />
+              </svg>
+              フィード管理
+            </a>
+          </nav>
+          {!manage && (
+            <LanguageControl
+              original={showOriginal}
+              onChange={setShowOriginal}
             />
-          ) : feeds.length === 0 ? (
-            <p className="empty">
-              購読中のフィードはありません。
-              <a href="#feeds">フィード管理を開く</a>
-            </p>
-          ) : (
-            <ReaderContext.Provider
-              value={{ reader, feeds, onFailures: setFailed }}
-            >
-              <NewsView
-                key={reader?.key ?? "default"}
-                onHead={rememberHead}
-                alignment={alignment}
-                previous={previous}
-                open={openArticle}
-                translate={canTranslate && !showOriginal}
-              />
-            </ReaderContext.Provider>
           )}
-        </>
-      )}
+        </header>
+        {manage ? (
+          <FeedManager
+            feeds={feeds}
+            failed={failed}
+            onChange={(next) => {
+              alignment?.stop();
+              setFeeds(next);
+              setPrevious(undefined);
+              setFailed((current) =>
+                current.filter((url) => next.some((f) => f.url === url)),
+              );
+            }}
+          />
+        ) : feeds.length === 0 ? (
+          <p className="empty">
+            購読中のフィードはありません。
+            <a href="#feeds">フィード管理を開く</a>
+          </p>
+        ) : (
+          <ReaderContext.Provider
+            value={{ reader, feeds, onFailures: setFailed }}
+          >
+            <NewsView
+              key={reader?.key ?? "default"}
+              onHead={rememberHead}
+              alignment={alignment}
+              previous={previous}
+              open={openArticle}
+              translate={canTranslate && !showOriginal}
+            />
+          </ReaderContext.Provider>
+        )}
+      </div>
     </main>
   );
 }
