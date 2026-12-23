@@ -29,6 +29,7 @@ const config = {
     build_caching_enabled: false,
     build_command: "fixture-build",
     deploy_command: "fixture-deploy",
+    previews_enabled: false,
   },
 };
 const check = (env, request, apply, baseline) =>
@@ -105,12 +106,16 @@ const env = {
   CLOUDFLARE_WORKER_TAG: tag,
   CLOUDFLARE_API_TOKEN: "fixture",
 };
+const legacy = structuredClone(config);
+delete legacy.expected.previews_enabled;
+const workerUrl = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/builds/workers/${tag}`;
 function fixture() {
   return {
     success: true,
     result: [
       {
-        ...structuredClone(config.expected),
+        ...structuredClone(legacy.expected),
+        trigger_uuid: "12345678-1234-1234-1234-123456789abc",
         external_script_id: tag,
         trigger_name: tag,
         repo_connection: {
@@ -123,8 +128,9 @@ function fixture() {
   };
 }
 
-test("uses a scoped read and compares eight fields", async () => {
+test("uses a scoped read and compares nine fields", async () => {
   const result = await check(env, (url, options) => {
+    if (url === workerUrl) return Response.json(workerSettings(false));
     assert.equal(
       new URL(url).pathname,
       `/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/builds/workers/${tag}/triggers`,
@@ -134,7 +140,10 @@ test("uses a scoped read and compares eight fields", async () => {
     assert.ok(options.signal instanceof AbortSignal);
     return Response.json(fixture());
   });
-  assert.deepEqual(result, { code: 0, message: "match: 8 fields" });
+  assert.deepEqual(result, {
+    code: 0,
+    message: "match: 9 fields; previews_enabled=false",
+  });
 });
 
 test("only field names appear in drift output", async () => {
@@ -143,10 +152,15 @@ test("only field names appear in drift output", async () => {
     branch_includes: ["release"],
     deploy_command: "private fixture",
   });
-  assert.deepEqual(await check(env, () => Response.json(payload)), {
-    code: 1,
-    message: "drift: branch_includes, deploy_command",
-  });
+  assert.deepEqual(
+    await check(env, (url) =>
+      Response.json(url === workerUrl ? workerSettings(false) : payload),
+    ),
+    {
+      code: 1,
+      message: "drift: branch_includes, deploy_command",
+    },
+  );
 });
 
 for (const [name, change] of Object.entries({
@@ -187,7 +201,14 @@ for (const [name, change] of Object.entries({
   test(`indeterminate: ${name}`, async () => {
     const payload = fixture();
     change(payload);
-    assert.equal((await check(env, () => Response.json(payload))).code, 2);
+    assert.equal(
+      (
+        await check(env, (url) =>
+          Response.json(url === workerUrl ? workerSettings(false) : payload),
+        )
+      ).code,
+      2,
+    );
   });
 }
 
@@ -260,6 +281,8 @@ for (const mode of [
       },
       async (url, options) => {
         methods.push(options.method ?? "GET");
+        if (url === workerUrl && options.method === "GET")
+          return Response.json(workerSettings(false));
         if (options.method !== "PATCH") return Response.json(payload);
         assert.equal(
           url,
@@ -285,17 +308,17 @@ for (const mode of [
       () => baseline,
     );
     const expected = {
-      unrelated: [2, "GET"],
-      third: [2, "GET"],
+      unrelated: [2, "GET GET"],
+      third: [2, "GET GET"],
       initial: [2, ""],
       "invalid-baseline": [2, ""],
-      restore: [0, "GET PATCH GET"],
-      patch: [0, "GET PATCH GET"],
-      noop: [0, "GET"],
+      restore: [0, "GET GET PATCH GET GET"],
+      patch: [0, "GET GET PATCH GET GET"],
+      noop: [0, "GET GET"],
       disabled: [2, ""],
       "bad-id": [2, "GET"],
-      denied: [2, "GET PATCH"],
-      unconfirmed: [1, "GET PATCH GET"],
+      denied: [2, "GET GET PATCH"],
+      unconfirmed: [1, "GET GET PATCH GET GET"],
     };
     assert.deepEqual([result.code, methods.join(" ")], expected[mode]);
   });
@@ -482,9 +505,11 @@ for (const [name, live, code] of [
     Object.assign(payload.result[0], live);
     const result = await run(
       env,
-      (_url, options) => {
+      (url, options) => {
         assert.equal(options.method ?? "GET", "GET");
-        return Response.json(payload);
+        return Response.json(
+          url === workerUrl ? workerSettings(false) : payload,
+        );
       },
       false,
       undefined,
@@ -516,10 +541,6 @@ test("invalid proposals and attempts to combine proposal and apply make no reque
   }
 });
 
-const enrolled = {
-  ...config,
-  expected: { ...config.expected, previews_enabled: false },
-};
 function workerSettings(enabled) {
   return {
     success: true,
@@ -539,15 +560,19 @@ for (const [label, value] of Object.entries({
   invalid: "false",
   forbidden: 403,
   wrongRepo: false,
+  wrongTag: false,
+  failed: false,
   stale: false,
   combined: false,
 })) {
   test(`register previews read-only: ${label}`, async () => {
-    const candidate = structuredClone(enrolled);
+    const candidate = structuredClone(config);
     const payload = fixture();
     const settings = workerSettings(value);
     if (label === "wrongRepo")
       settings.result.git_repository.repo_name = "other";
+    if (label === "wrongTag") settings.result.script_tag = "c".repeat(32);
+    if (label === "failed") settings.errors = [{ message: "private" }];
     if (label === "stale") payload.result[0].build_command = "private";
     if (label === "combined") candidate.expected.build_command = "private";
     const calls = [];
@@ -560,9 +585,10 @@ for (const [label, value] of Object.entries({
         return Response.json(settings);
       },
       false,
-      undefined,
-      config,
+      () => legacy,
       candidate,
+      undefined,
+      { plan: true },
     );
     assert.equal(result.code, label === "disabled" ? 0 : 2);
     assert.doesNotMatch(result.message, /private|fixture/);
@@ -579,5 +605,113 @@ for (const [label, value] of Object.entries({
         `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/builds/workers/${tag}`,
       );
     }
+  });
+}
+
+const enabledConfig = structuredClone(config);
+enabledConfig.expected.previews_enabled = true;
+test("PR accepts only declared preview values and rejects removal", async () => {
+  const read = (url) =>
+    Response.json(url === workerUrl ? workerSettings(false) : fixture());
+  for (const [main, candidate, code] of [
+    [config, enabledConfig, 0],
+    [enabledConfig, config, 0],
+    [enabledConfig, enabledConfig, 1],
+    [config, legacy, 2],
+  ]) {
+    const result = await run(env, read, false, undefined, main, candidate);
+    assert.equal(result.code, code);
+    if (code === 1) assert.match(result.message, /drift: previews_enabled/);
+    assert.doesNotMatch(result.message, /private/);
+  }
+});
+
+for (const mode of [
+  "disable",
+  "enable",
+  "both",
+  "unverified",
+  "denied",
+  "unexpected",
+  "legacy",
+  "noop",
+  "partial",
+  "ambiguous",
+  "unchanged-field-drift",
+]) {
+  test(`apply preview settings: ${mode}`, async () => {
+    const target = mode === "enable" ? enabledConfig : config;
+    const baseline = structuredClone(
+      mode === "enable" ? config : enabledConfig,
+    );
+    if (mode === "unchanged-field-drift")
+      baseline.expected.previews_enabled = false;
+    const triggers = fixture();
+    const settings = workerSettings(mode !== "enable" && mode !== "noop");
+    const both = mode === "both" || mode === "partial";
+    if (both) baseline.expected.build_caching_enabled = true;
+    if (both || mode === "unexpected")
+      triggers.result[0].build_caching_enabled = true;
+    const id = triggers.result[0].trigger_uuid;
+    const context = {
+      ...env,
+      BUILDS_EVENT_NAME: "push",
+      BUILDS_REF_PROTECTED: "true",
+      BUILDS_JOB: "apply",
+      BUILDS_REF: "refs/heads/main",
+      BUILDS_WORKFLOW_REF:
+        "ttokutake/basketball-news/.github/workflows/builds-apply.yml@refs/heads/main",
+    };
+    const writes = [];
+    const request = (url, options) => {
+      if (options.method === "GET")
+        return Response.json(url === workerUrl ? settings : triggers);
+      writes.push([url, options.method, JSON.parse(options.body)]);
+      if (mode === "denied") return new Response("private", { status: 403 });
+      if (mode === "ambiguous")
+        return Response.json({
+          success: true,
+          errors: [{ message: "private" }],
+        });
+      if (mode !== "unverified" && mode !== "partial")
+        Object.assign(
+          url === workerUrl ? settings.result : triggers.result[0],
+          JSON.parse(options.body),
+        );
+      return Response.json({ success: true });
+    };
+    const before = () => (mode === "legacy" ? legacy : baseline);
+    const plan = await run(env, request, false, before, target, undefined, {
+      plan: true,
+    });
+    assert.deepEqual(writes, []);
+    const refused = ["unexpected", "legacy", "unchanged-field-drift"].includes(
+      mode,
+    );
+    assert.equal(plan.code, refused ? 2 : mode === "noop" ? 0 : 1);
+    const result = await run(context, request, true, before, target);
+    const expected = [];
+    if (both)
+      expected.push([
+        `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/builds/triggers/${id}`,
+        "PATCH",
+        { build_caching_enabled: false },
+      ]);
+    if (!refused && mode !== "noop" && mode !== "partial")
+      expected.push([
+        workerUrl,
+        "PATCH",
+        { previews_enabled: mode === "enable" },
+      ]);
+    assert.deepEqual(writes, expected);
+    assert.equal(
+      result.code,
+      refused || mode === "denied" || mode === "ambiguous"
+        ? 2
+        : mode === "unverified" || mode === "partial"
+          ? 1
+          : 0,
+    );
+    assert.doesNotMatch(result.message, /private|fixture/);
   });
 }

@@ -8,6 +8,7 @@
     "root_directory": "/",
     "build_caching_enabled": true,
     "build_command": "pnpm run build",
-    "deploy_command": "npx wrangler deploy"
+    "deploy_command": "npx wrangler deploy",
+    "previews_enabled": false
   }
 }
