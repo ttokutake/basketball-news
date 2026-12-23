@@ -158,14 +158,29 @@ function reconcileFixture() {
     name: "single",
     decision: "allow",
     reusable: true,
-    app_count: 1,
+    app_count: 2,
     include: [{ email: { email: env.ACCESS_OWNER_EMAIL } }],
     require: [{ login_method: { id: expected.google_idp_id } }],
     exclude: [],
   };
-  const apps = [app];
-  const info = { page: 1, total_pages: 1, count: 1, total_count: 1 };
-  const f = { expected, env, app, policy, apps, info };
+  const peerWorker = {
+    id: "e".repeat(32),
+    name: "supermarket-flyers",
+    subdomain: {
+      enabled: true,
+      url: `https://${hostname.replace("basketball-news", "supermarket-flyers")}`,
+    },
+  };
+  const peer = {
+    ...structuredClone(app),
+    id: id(9),
+    name: "flyers",
+    destinations: [{ type: "worker", worker_id: peerWorker.id }],
+  };
+  const usage = { apps: [{ id: peer.id }, { id: app.id }], cross_account: [] };
+  const apps = [app, peer];
+  const info = { page: 1, total_pages: 1, count: 2, total_count: 2 };
+  const f = { expected, env, app, policy, apps, info, peer, peerWorker, usage };
   f.policy.session_duration = "24h";
   f.policy.connection_rules = {
     rdp: { allowed_clipboard_local_to_remote_formats: ["text"] },
@@ -174,7 +189,10 @@ function reconcileFixture() {
   async function request(url, options = {}) {
     requests.push([url, options.method ?? "GET"]);
     const u = new URL(url);
-    if (u.hostname === hostname) {
+    if (
+      u.hostname === hostname ||
+      u.hostname === hostname.replace("basketball-news", "supermarket-flyers")
+    ) {
       assert.equal(options.redirect, "manual");
       assert.equal(options.headers, undefined);
       assert.ok(["/", "/api/news"].includes(u.pathname));
@@ -201,7 +219,11 @@ function reconcileFixture() {
         ...metadata,
         subdomain: { enabled: true, url: `https://${hostname}` },
       };
-    } else if (u.pathname.endsWith("/access/apps")) value = f.apps;
+    } else if (u.pathname.endsWith("/workers/workers/supermarket-flyers"))
+      value = f.peerWorker;
+    else if (u.pathname.endsWith(`/apps/${id(9)}`)) value = f.peer;
+    else if (u.pathname.endsWith(`/policies/${id(2)}/usage`)) value = f.usage;
+    else if (u.pathname.endsWith("/access/apps")) value = f.apps;
     else if (u.pathname.endsWith(`/apps/${id(1)}`)) value = f.app;
     else if (u.pathname.endsWith(`/policies/${id(2)}`)) value = f.policy;
     else assert.fail("unexpected endpoint");
@@ -230,7 +252,10 @@ function reconcileFixture() {
         success: true,
         errors: [],
         result: structuredClone(value),
-        result_info: f.info,
+        result_info:
+          value === f.usage
+            ? { page: 1, count: 2, total_count: 2, per_page: 50 }
+            : f.info,
       }),
     };
   }
@@ -323,8 +348,8 @@ for (const [name, mutate] of Object.entries({
   "foreign account": (p) => {
     p.policies[0].account_id = "d".repeat(32);
   },
-  "shared target count": (_, f) => {
-    f.policy.app_count = 2;
+  "additional target count": (_, f) => {
+    f.policy.app_count = 3;
   },
   "different login": (_, f) => {
     f.policy.require = [];
@@ -344,7 +369,7 @@ for (const [name, mutate] of Object.entries({
 for (const [name, mutate] of Object.entries({
   "ambiguous Worker binding": (f) => {
     f.apps.push({ ...f.app, id: id(5) });
-    f.info.count = f.info.total_count = 2;
+    f.info.count = f.info.total_count = f.apps.length;
   },
   "alternate self-hosted domain": (f) => {
     f.app.self_hosted_domains = ["other.example.org"];
@@ -427,8 +452,8 @@ for (const [name, mutate] of Object.entries({
   preflight: (f) => {
     f.app.options_preflight_bypass = true;
   },
-  shared: (f) => {
-    f.policy.app_count = 2;
+  detached: (f) => {
+    f.policy.app_count = 1;
   },
   "missing count": (f) => {
     delete f.policy.app_count;
@@ -464,7 +489,7 @@ for (const [name, mutate] of Object.entries({
       policies: [],
       destinations: [{ type: "public", uri: "*.example.org" }],
     });
-    f.info.count = f.info.total_count = 2;
+    f.info.count = f.info.total_count = f.apps.length;
   },
   "nested path": (f) => {
     f.apps.push({
@@ -473,7 +498,7 @@ for (const [name, mutate] of Object.entries({
       policies: [],
       destinations: [{ type: "public", uri: `${f.expected.hostname}/admin` }],
     });
-    f.info.count = f.info.total_count = 2;
+    f.info.count = f.info.total_count = f.apps.length;
   },
 })) {
   test(name, async () => {
@@ -485,6 +510,125 @@ for (const [name, mutate] of Object.entries({
     assert.ok(f.requests.every(([, method]) => method === "GET"));
   });
 }
+
+test("only the declared pair can use the policy, with matching Worker and Google evidence", async () => {
+  for (const mutate of [
+    (f) => {
+      f.peerWorker.subdomain.enabled = false;
+    },
+    (f) => {
+      f.peerWorker.subdomain.url =
+        "https://supermarket-flyers.other.workers.dev";
+    },
+    (f) => {
+      f.peerWorker.name = "other";
+    },
+    (f) => {
+      f.peerWorker.id = metadata.id;
+    },
+    (f) => {
+      f.peer.destinations[0].worker_id = "a".repeat(32);
+    },
+    (f) => {
+      f.peer.allowed_idps = [id(4)];
+    },
+    (f) => {
+      f.peer.auto_redirect_to_identity = false;
+    },
+    (f) => {
+      f.peer.policies[0].id = id(6);
+    },
+    (f) => {
+      f.peer.policies[0].precedence = 2;
+    },
+    (f) => {
+      f.peer.policies[0].account_id = "e".repeat(32);
+    },
+    (f) => {
+      f.peer.options_preflight_bypass = true;
+    },
+    (f) => {
+      f.peer.policies.push({ id: id(4) });
+    },
+    (f) => {
+      f.apps[1] = { ...f.peer, tags: [] };
+    },
+    (f) => {
+      f.usage.apps[0].id = id(1);
+    },
+    (f) => {
+      f.usage.apps[0].id = id(7);
+    },
+    (f) => {
+      f.usage.apps.push({ id: id(7) });
+    },
+    (f) => {
+      f.usage.cross_account.push({ app_count: 1 });
+    },
+    (f) => {
+      delete f.usage.cross_account;
+    },
+    (f) => {
+      const p = addPeer(f);
+      p.destinations = [
+        {
+          type: "public",
+          uri: `${new URL(f.peerWorker.subdomain.url).hostname}/nested`,
+        },
+      ];
+    },
+  ]) {
+    const f = reconcileFixture();
+    mutate(f);
+    const plan = await planAccess(
+      f.env,
+      f.raw(f.baseline),
+      f.raw({ ...f.baseline, policy_hours: 12 }),
+      f.request,
+    );
+    assert.deepEqual(plan, { status: "STOP: ACCESS_SCOPE_OR_SCHEMA" });
+    assert.ok(f.requests.every(([, method]) => method === "GET"));
+  }
+});
+
+test("a shared policy change binds the peer and verifies both redirects without writing its app", async () => {
+  const f = reconcileFixture();
+  const base = f.raw(f.baseline),
+    desired = f.raw({ ...f.baseline, policy_hours: 12 });
+  f.peer.session_duration = "72h";
+  const { reference } = await planAccess(f.env, base, desired, f.request);
+  const capsule = await stageAccess(f.env, base, desired, {
+    reference,
+    request: f.request,
+  });
+  const apply = (request) =>
+    applyAccess(f.env, base, desired, {
+      reference,
+      capsule,
+      request,
+      confirmMain: async () => {},
+    });
+  assert.equal(
+    await apply((url, opts) =>
+      url === `${f.peerWorker.subdomain.url}/`
+        ? { status: 200 }
+        : f.request(url, opts),
+    ),
+    "STOP: ACCESS_WRITE_PREFLIGHT",
+  );
+  f.peer.session_duration = "71h";
+  assert.equal(await apply(f.request), "STOP: ACCESS_WRITE_PREFLIGHT");
+  assert.ok(f.requests.every(([, method]) => method === "GET"));
+  f.peer.session_duration = "72h";
+  assert.equal(await apply(f.request), "MATCH: ACCESS_DECLARED_APPLIED");
+  assert.equal(f.peer.session_duration, "72h");
+  assert.deepEqual(
+    f.requests
+      .filter(([, m]) => m === "PUT")
+      .map(([url]) => url.split("/").slice(-2)),
+    [["policies", id(2)]],
+  );
+});
 
 test("read failures stop at the failed GET without exposing API details", async () => {
   for (const failure of [

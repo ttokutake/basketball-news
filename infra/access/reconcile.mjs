@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
-import { workerPreserveDraft } from "./application-payload.mjs";
 import { audit } from "./audit.mjs";
 import { policyMembers, validMembers } from "./policy-members.mjs";
 import {
@@ -130,7 +129,7 @@ async function observe(env, declaration, request, members) {
   const account = env.ACCESS_ACCOUNT_ID;
   const meta = await lookup(env, request);
   checked(meta.host === host);
-  const { policy, expected, app, listed } = await audit(
+  const { policy, expected, app, listed, appBody, peer } = await audit(
     { ...env, WORKER_PROOF: meta.proof },
     {
       hostname: host,
@@ -145,8 +144,6 @@ async function observe(env, declaration, request, members) {
     request,
   );
   checked(expected.worker_id === meta.tag && expected.hostname === host);
-  const appBody = workerPreserveDraft(listed, app, expected, account, policy);
-  checked(appBody);
   const scope = { repo, account, app: app.id, policy: policy.id };
   const policyBody = policyPayload(policy, expected.policy_id);
   const actual = make(
@@ -159,19 +156,24 @@ async function observe(env, declaration, request, members) {
   const { include: _, ...fixedPolicy } = omitDuration(policyBody);
   return {
     scope,
+    peerHost: peer.host,
     actual,
     appBody,
     policyBody,
-    fixed: hash([scope, omitDuration(appBody), fixedPolicy]),
+    fixed: hash([scope, omitDuration(appBody), fixedPolicy, peer]),
     // Meaningful even if a write is changed and changed back: compare both
     // timestamps as returned by Cloudflare in the preflight and immediately before PUT.
-    before: hash([scope, actual, app, policy, listed]),
+    before: hash([scope, actual, app, policy, listed, peer]),
   };
 }
 
-async function denied(request) {
-  for (const path of ["/", "/api/news"]) {
-    const r = await request(`https://${host}${path}`, {
+async function denied(request, peerHost) {
+  for (const url of [
+    `https://${host}/`,
+    `https://${host}/api/news`,
+    `https://${peerHost}/`,
+  ]) {
+    const r = await request(url, {
       redirect: "manual",
       signal: AbortSignal.timeout(8000),
       cache: "no-store",
@@ -277,7 +279,7 @@ export async function stageAccess(
     plan.field &&
       reference === planReference(env, base, desired, members, state),
   );
-  await denied(request);
+  await denied(request, state.peerHost);
   return backup(
     rollbackScope(env, state),
     env.CLOUDFLARE_API_TOKEN,
@@ -300,7 +302,7 @@ export async function applyAccess(
     const plan = threeWay(base, desired, first.actual);
     if (!plan.field) return plan.status;
     checked(reference === planReference(env, base, desired, members, first));
-    await denied(request);
+    await denied(request, first.peerHost);
     // The runner uploads the encrypted capsule before invoking this step.
     checked(
       equal(
@@ -353,7 +355,7 @@ export async function applyAccess(
     const observed = await observe(env, desired, request, members);
     const confirmed =
       equal(observed.actual, desired) && observed.fixed === first.fixed;
-    await denied(request);
+    await denied(request, observed.peerHost);
     if (!confirmed) return "STOP: POST_WRITE_DRIFT";
     return acknowledged
       ? "MATCH: ACCESS_DECLARED_APPLIED"
