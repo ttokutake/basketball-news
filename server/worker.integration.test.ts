@@ -228,6 +228,11 @@ test("counts each fixed upstream, caps concurrency and rolls the minute budget f
       }),
     );
   try {
+    for (let i = 0; i < 31; i++) {
+      const bad = new Request("https://app.example/api/news?sources=unknown");
+      expect((await isolated.fetch(bad)).status).toBe(400);
+    }
+    expect(upstream).not.toHaveBeenCalled();
     const first = request();
     expect((await request()).status).toBe(429);
     expect((await first).status).toBe(502);

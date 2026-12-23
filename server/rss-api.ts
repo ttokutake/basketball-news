@@ -126,15 +126,24 @@ async function news(
 
 const articlePath = "/api/articles/";
 
-export async function rssApi(path: string, after?: string, selection?: string) {
+export async function rssApi(
+  path: string,
+  after?: string,
+  selection?: string,
+  run: (cost: number, load: () => Promise<Response>) => Promise<Response> = (
+    _,
+    load,
+  ) => load(),
+) {
   if (path === "/api/news") {
-    if (selection === undefined) return news(sources, after);
+    if (selection === undefined)
+      return run(sources.length, () => news(sources, after));
     if (selection.length > 256) return new Response(null, { status: 400 });
     const ids = selection.split(",");
     const chosen = sources.filter((s) => ids.includes(s.id));
     if (chosen.length !== ids.length || after !== undefined)
       return new Response(null, { status: 400 });
-    return news(chosen, undefined, true);
+    return run(chosen.length, () => news(chosen, undefined, true));
   }
   if (!path.startsWith(articlePath)) return new Response(null, { status: 404 });
 
@@ -158,6 +167,10 @@ export async function rssApi(path: string, after?: string, selection?: string) {
   } catch {
     return new Response(null, { status: 400 });
   }
+  return run(1, () => articleResponse(source, id));
+}
+
+async function articleResponse(source: Source, id: string) {
   try {
     let article:
       | {
