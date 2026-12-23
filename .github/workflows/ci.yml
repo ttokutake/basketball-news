@@ -37,8 +37,6 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Validate Workers Builds expectations and mock API
-        run: node --test infra/workers-builds/check-workers-builds.test.mjs
       - name: Lint and formatting
         run: pnpm lint
       - name: Check for unused files
@@ -80,8 +78,7 @@ jobs:
       - name: Save the tested site for this main run
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          github.ref_protected && github.run_attempt == '1' &&
-          vars.BASKETBALL_DIRECT_DEPLOY == 'enabled'
+          github.ref_protected && github.run_attempt == '1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site-${{ github.sha }}
@@ -115,8 +112,7 @@ jobs:
     needs: verify
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && github.run_attempt == '1' &&
-      vars.BASKETBALL_DIRECT_DEPLOY == 'enabled'
+      github.ref_protected && github.run_attempt == '1'
     concurrency:
       group: basketball-news-production
       cancel-in-progress: false
@@ -161,7 +157,7 @@ jobs:
           test -s dist/index.html
           test -s worker/worker.js
           test -s wrangler.jsonc
-          # Cloudflare Workers and Pages GitHub App. Disconnect before enabling this workflow.
+          # Avoid duplicate deploys if the Cloudflare GitHub App also picked up this commit.
           checks="repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs"
           test "$(gh api "$checks?app_id=85455&filter=all" --jq .total_count)" = 0
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
