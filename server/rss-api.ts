@@ -1,3 +1,4 @@
+import { feedText } from "../src/feed-text.ts";
 import { pageNews } from "./news-page.ts";
 import { allowsArticle, parseFeed, type Source } from "./rss.ts";
 import { sources } from "./sources.ts";
@@ -93,10 +94,20 @@ async function news(
   selected: boolean,
   publicList: boolean,
 ) {
+  // Only return a short excerpt for the requested page. Never fetch article pages.
+  const descriptions = new Map<string, string>();
   const results = await Promise.allSettled(
     configured.map(async (source) => {
       try {
-        return parseFeed(await fetchFeed(source), source);
+        return parseFeed(
+          await fetchFeed(source),
+          source,
+          publicList
+            ? (item, _content, _author, _image, description) => {
+                if (description) descriptions.set(item.id, description);
+              }
+            : undefined,
+        );
       } catch (error) {
         console.warn("RSS feed unavailable", {
           source: source.id,
@@ -123,7 +134,7 @@ async function news(
   const data = pageNews(items, unavailable, after, selected ? 300 : 20);
   if (publicList) {
     data.items = data.items.map(
-      ({ id, title, publisher, league, language, publishedAt, url }) => ({
+      ({
         id,
         title,
         publisher,
@@ -131,7 +142,17 @@ async function news(
         language,
         publishedAt,
         url,
-        external: true,
+        thumbnailUrl,
+      }) => ({
+        id,
+        title,
+        publisher,
+        league,
+        language,
+        publishedAt,
+        url,
+        thumbnailUrl,
+        summary: feedText(descriptions.get(id), 400),
       }),
     );
   }

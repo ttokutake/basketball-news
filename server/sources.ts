@@ -9,6 +9,7 @@ export const sources: readonly Source[] = [
     feedUrl: "https://basketballking.jp/feed",
     articleOrigin: "https://basketballking.jp",
     articlePathPrefix: "/news/",
+    imageOrigins: ["https://basketballking.jp"],
     categories: ["Bリーグ", "B.PREMIER", "B.ONE", "B.NEXT"],
   },
   {

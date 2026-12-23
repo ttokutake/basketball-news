@@ -28,11 +28,11 @@ test("rejects article IDs from an unknown source", async () => {
   }
 });
 
-test("serves public links without redistributing article content or images", async () => {
+test("returns a bounded text excerpt and image URL without fetching the article or image", async () => {
   const feedUrl = "https://basketballking.jp/news/world/nba/feed";
   const articleUrl = "https://basketballking.jp/news/test-article";
   const xml = `<?xml version="1.0"?>
-<!-- feed --><!-- metadata --><rss><channel><item><title>Live RSS fixture</title><link>${articleUrl}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<p>RSS article</p><img src="https://basketballking.jp/image.jpg">]]></description></item></channel></rss>`;
+<!-- feed --><!-- metadata --><rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><item><title>Live RSS fixture</title><link>${articleUrl}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<script>evil()</script><p>RSS article</p><iframe>private</iframe><p>${"A".repeat(600)}END</p><img src="https://basketballking.jp/image.jpg">]]></description><content:encoded>FULL_CONTENT</content:encoded></item></channel></rss>`;
   const upstream = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (url) =>
@@ -66,9 +66,12 @@ test("serves public links without redistributing article content or images", asy
     );
     expect(items).toHaveLength(1);
     expect(items[0].url).toBe(articleUrl);
-    expect(items[0].external).toBe(true);
-    expect(items[0]).not.toHaveProperty("thumbnailUrl");
-    expect(JSON.stringify(items)).not.toContain("RSS article");
+    expect(items[0].summary).toMatch(/^RSS article\nA+…$/);
+    expect(items[0].summary.length).toBeLessThanOrEqual(401);
+    expect(items[0].thumbnailUrl).toBe("https://basketballking.jp/image.jpg");
+    expect(JSON.stringify(items)).not.toMatch(
+      /<img|<script|evil|private|END|FULL_CONTENT|rssContent/,
+    );
     upstream.mockClear();
     const article = await worker.fetch(
       new Request(

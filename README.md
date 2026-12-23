@@ -21,4 +21,4 @@ pnpm dev
 
 [GitHub Actions](.github/workflows/ci.yml) が保護された main から [Wrangler](wrangler.jsonc) で直接配信します。
 
-リポジトリ変数に `CLOUDFLARE_ACCOUNT_ID` を設定します。main 専用の Environment `cloudflare-production` に、配信用の Secret `CLOUDFLARE_DEPLOY_TOKEN` を登録します。[アカウント所有トークン](https://developers.cloudflare.com/workers/authorization/)の Individual Workers で `basketball-news` のみに Editor を付与します。
+リポジトリ変数に `CLOUDFLARE_ACCOUNT_ID` を設定します。main 専用の Environment `cloudflare-production` に、配信用の Secret `CLOUDFLARE_DEPLOY_TOKEN` を登録します。[アカウント所有トークン](https://developers.cloudflare.com/workers/authorization/)の Individual Workers で `rss-feed-reader` のみに Editor を付与します。

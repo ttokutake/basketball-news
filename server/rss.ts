@@ -1,4 +1,9 @@
 import { SaxesParser } from "saxes";
+import {
+  embeddedImage,
+  type FeedImage,
+  mediaImage,
+} from "../src/feed-image.ts";
 import type { Headline, League } from "../src/news";
 
 export type Source = {
@@ -24,36 +29,6 @@ export function allowsArticle(source: Source, url: URL) {
   );
 }
 
-export function imageUrl(source: Source, value: string, base: string | URL) {
-  try {
-    const url = new URL(value, base);
-    if (
-      url.protocol === "https:" &&
-      !url.username &&
-      !url.password &&
-      source.imageOrigins?.includes(url.origin)
-    )
-      return url.href;
-  } catch {
-    // An invalid image URL does not invalidate the article.
-  }
-}
-
-function embeddedImage(source: Source, html: string | undefined, base: URL) {
-  if (!html || !source.imageOrigins?.length) return;
-  for (const [tag] of html.matchAll(/<img\b[^>]*>/gi)) {
-    const width = tag.match(/\swidth\s*=\s*["']?(\d+)/i)?.[1];
-    const height = tag.match(/\sheight\s*=\s*["']?(\d+)/i)?.[1];
-    if ((width && Number(width) < 32) || (height && Number(height) < 32))
-      continue;
-    const src = tag.match(/\ssrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
-    const url =
-      src &&
-      imageUrl(source, (src[1] ?? src[2]).replaceAll("&amp;", "&"), base);
-    if (url) return url;
-  }
-}
-
 export function parseFeed(
   xml: string,
   source: Source,
@@ -62,6 +37,7 @@ export function parseFeed(
     content: string,
     author?: string,
     mainImageUrl?: string,
+    description?: string,
   ) => void,
 ): Headline[] {
   const parser = new SaxesParser({ xmlns: true });
@@ -70,7 +46,8 @@ export function parseFeed(
   const categories = new Set<string>();
   let thumbnailUrl: string | undefined;
   let enclosureUrl: string | undefined;
-  let mainImage: { url: string; width: number } | undefined;
+  let mainImage: FeedImage | undefined;
+  const origins = source.imageOrigins ?? [];
   let fields: Record<string, string> | undefined;
 
   function addText(text: string) {
@@ -89,27 +66,13 @@ export function parseFeed(
       mainImage = undefined;
     }
     if (!fields) return;
-    const url = tag.attributes.url?.value?.trim();
-    if (!url) return;
-    const media = tag.uri === "http://search.yahoo.com/mrss/";
-    const isImage = tag.attributes.type?.value.startsWith("image/");
-    if (media && tag.local === "thumbnail")
-      thumbnailUrl ??= imageUrl(source, url, source.feedUrl);
-    if (
-      (media &&
-        tag.local === "content" &&
-        (isImage ||
-          tag.attributes.medium?.value === "image" ||
-          /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i.test(url))) ||
-      (tag.local === "enclosure" && isImage)
-    ) {
-      const candidate = imageUrl(source, url, source.feedUrl);
-      if (candidate) {
-        enclosureUrl ??= candidate;
-        const width = Number(tag.attributes.width?.value) || 0;
-        if (!mainImage || width > mainImage.width)
-          mainImage = { url: candidate, width };
-      }
+    const candidate = mediaImage(tag, source.feedUrl);
+    if (!candidate || !origins.includes(new URL(candidate.url).origin)) return;
+    if (candidate.thumbnail) thumbnailUrl ??= candidate.url;
+    else {
+      enclosureUrl ??= candidate.url;
+      if (!mainImage || candidate.width > mainImage.width)
+        mainImage = candidate;
     }
   });
   parser.on("text", addText);
@@ -143,7 +106,8 @@ export function parseFeed(
     const content = credits.encoded?.trim() || credits.description?.trim();
     const fallbackImage =
       !thumbnailUrl && !enclosureUrl
-        ? embeddedImage(source, content, url)
+        ? (embeddedImage(origins, credits.encoded, url.href) ??
+          embeddedImage(origins, credits.description, url.href))
         : undefined;
     const item: Headline = {
       id: `${source.id}:${url.href}`,
@@ -162,6 +126,7 @@ export function parseFeed(
         content,
         credits.creator?.trim() || credits.author?.trim(),
         mainImage?.url ?? item.thumbnailUrl,
+        credits.description,
       );
   });
   parser.write(xml).close();

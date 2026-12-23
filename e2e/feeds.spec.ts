@@ -53,14 +53,23 @@ test("manages subscriptions separately, preserves the previous head, deduplicate
   await expect(page.locator(".feeds li")).toHaveCount(7);
   await page.getByRole("link", { name: "記事一覧" }).tap();
   await expect(page.getByText("ここから前回の一覧")).toBeVisible();
-  await expect(page.locator(".headlines a").first()).toHaveAttribute(
-    "href",
-    "https://example.org/read",
-  );
+  await page.locator(".headlines button").first().tap();
+  await expect(page.getByText("本文は配信元でご覧ください。")).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "配信元で記事を読む" }),
+  ).toHaveAttribute("href", "https://example.org/read");
+  await page.goBack();
   await expect(page.locator(".headlines img")).toHaveCount(0);
   await expect(
-    page.getByRole("link", { name: /今日のニュース/ }),
+    page.getByRole("button", { name: /今日のニュース/ }),
   ).toBeVisible();
+  await page.getByRole("button", { name: /今日のニュース/ }).tap();
+  await expect(page.getByText("Private body")).toBeVisible();
+  await expect(page.locator("article a")).toHaveAttribute(
+    "href",
+    "https://example.org/story",
+  );
+  await page.goBack();
   await page.reload();
   await expect(
     page.getByText("今日のニュース", { exact: false }),
@@ -73,7 +82,7 @@ test("manages subscriptions separately, preserves the previous head, deduplicate
   await page.reload();
   await expect(page.locator(".feeds li")).toHaveCount(6);
   await page.getByRole("link", { name: "記事一覧" }).click();
-  await expect(page.locator(".headlines a")).toHaveCount(1);
+  await expect(page.locator(".headlines button")).toHaveCount(1);
   await expect(page.getByText("今日のニュース", { exact: false })).toHaveCount(
     0,
   );
@@ -137,7 +146,7 @@ test("validates and reports failures, never forwards user URLs to the server and
   await expect(page.locator(".feeds li")).toHaveCount(1);
   expect(relays).toBe(0);
   await page.getByRole("link", { name: "記事一覧" }).tap();
-  await expect(page.locator(".headlines a")).toHaveCount(1);
+  await expect(page.locator(".headlines button")).toHaveCount(1);
   failed = true;
   await page.reload();
   await expect(page.getByRole("button", { name: "再試行" })).toBeVisible();
@@ -272,8 +281,86 @@ for (const width of [320, 390]) {
     await page.reload();
     await expect(page.locator(".feeds li")).toHaveCount(7);
     await nav.getByText("記事一覧").tap();
-    await expect(page.locator(".headlines a")).toHaveCount(2);
+    await expect(page.locator(".headlines button")).toHaveCount(2);
     await page.setViewportSize({ width: 1024, height: 768 });
     expect((await nav.boundingBox())?.y).toBeLessThan(60);
+  });
+}
+
+for (const width of [320, 390]) {
+  test(`public feed thumbnails and in-app details keep scroll at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 690 });
+    const urls: string[] = [];
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      id: `story-${i}`,
+      title: `Story ${i}`,
+      url: `https://example.org/story/${i}`,
+      publisher: "News",
+      publishedAt: "2026-01-02T00:00:00Z",
+      summary: "First paragraph\nSecond paragraph",
+      thumbnailUrl: i === 1 ? undefined : `https://example.org/img/${i}`,
+    }));
+    await page.route("**/api/news", (route) =>
+      route.fulfill({ json: { items, unavailable: [] } }),
+    );
+    await page.route("**/api/articles/**", (route) => {
+      urls.push("article");
+      return route.abort();
+    });
+    await page.route("https://example.org/**", (route) => {
+      const r = route.request();
+      urls.push(new URL(r.url()).pathname);
+      if (r.headers().referer || r.resourceType() !== "image")
+        urls.push("unexpected");
+      if (r.url().endsWith("/2")) return route.abort();
+      return route.fulfill({
+        path: "public/images/demo-basketball.png",
+        contentType: "image/png",
+      });
+    });
+    await page.goto("/");
+    const buttons = page.locator(".headlines button");
+    await expect(buttons).toHaveCount(20);
+    await expect(buttons.first().locator("img")).toHaveAttribute(
+      "loading",
+      "lazy",
+    );
+    await expect(buttons.nth(1).locator(".headline-thumbnail")).toHaveCount(0);
+    await expect.poll(() => urls.includes("/img/2")).toBe(true);
+    await expect(buttons.nth(2).locator(".headline-thumbnail")).toHaveCount(0);
+    expect(urls).not.toContain("/img/19");
+    const late = buttons.nth(16);
+    await late.scrollIntoViewIfNeeded();
+    await expect
+      .poll(() =>
+        late.locator("img").evaluate((i: HTMLImageElement) => i.naturalWidth),
+      )
+      .toBeGreaterThan(0);
+    const top = await page.evaluate(() => scrollY);
+    expect(top).toBeGreaterThan(0);
+    await late.tap();
+    await expect(page.locator("article h2")).toHaveText("Story 16");
+    await expect(page.getByText("First paragraph")).toBeVisible();
+    await expect(page.locator("article img")).toHaveAttribute(
+      "src",
+      items[16].thumbnailUrl as string,
+    );
+    await expect(page.locator("article a")).toHaveAttribute(
+      "href",
+      items[16].url,
+    );
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBe(width);
+    await page.goBack();
+    await expect(late).toBeInViewport();
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(top);
+    expect(urls).not.toContain("article");
+    expect(urls).not.toContain("unexpected");
+    await page.getByRole("link", { name: "フィード管理" }).tap();
+    await expect(page.locator(".feeds li")).toHaveCount(5);
   });
 }
