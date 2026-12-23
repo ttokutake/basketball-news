@@ -21,18 +21,18 @@ test("rejects article IDs from an unknown source", async () => {
   const request = new Request(`https://app.example/api/articles/${encodedId}`);
   const upstream = vi.spyOn(globalThis, "fetch");
   try {
-    expect((await worker.fetch(request)).status).toBe(403);
+    expect((await worker.fetch(request)).status).toBe(404);
     expect(upstream).not.toHaveBeenCalled();
   } finally {
     upstream.mockRestore();
   }
 });
 
-test("serves hosted RSS headlines and their article content", async () => {
+test("serves public links without redistributing article content or images", async () => {
   const feedUrl = "https://basketballking.jp/news/world/nba/feed";
   const articleUrl = "https://basketballking.jp/news/test-article";
   const xml = `<?xml version="1.0"?>
-<!-- feed --><!-- metadata --><rss><channel><item><title>Live RSS fixture</title><link>${articleUrl}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<p>RSS article</p>]]></description></item></channel></rss>`;
+<!-- feed --><!-- metadata --><rss><channel><item><title>Live RSS fixture</title><link>${articleUrl}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<p>RSS article</p><img src="https://basketballking.jp/image.jpg">]]></description></item></channel></rss>`;
   const upstream = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (url) =>
@@ -66,13 +66,17 @@ test("serves hosted RSS headlines and their article content", async () => {
     );
     expect(items).toHaveLength(1);
     expect(items[0].url).toBe(articleUrl);
+    expect(items[0].external).toBe(true);
+    expect(items[0]).not.toHaveProperty("thumbnailUrl");
+    expect(JSON.stringify(items)).not.toContain("RSS article");
+    upstream.mockClear();
     const article = await worker.fetch(
       new Request(
         `https://app.example/api/articles/${encodeURIComponent(items[0].id)}`,
       ),
     );
-    expect(await article.json()).toEqual({ rssContent: "<p>RSS article</p>" });
-    expect(upstream.mock.calls.some(([url]) => url === articleUrl)).toBe(false);
+    expect(article.status).toBe(404);
+    expect(upstream).not.toHaveBeenCalled();
   } finally {
     upstream.mockRestore();
   }

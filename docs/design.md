@@ -9,10 +9,10 @@
 | `src/main.tsx`                           | 一覧と記事を表示する。画面内に入った画像と、一覧末尾に到達したときの次ページを読み込む                          |
 | `src/cache.ts`、`src/rss-content.ts`     | キャッシュを取得・更新する。RSSのHTMLは画面に挿入せず、本文を段落のテキストに変換する                           |
 | `server/rss.ts`、`server/news-page.ts`   | RSSを正規化し、配信元・日時・記事URLを確認する。URLの重複を除いて並べ、公開日時と記事IDを使ったカーソルで区切る |
-| `server/rss-api.ts`、`server/sources.ts` | ローカルとCloudflare Accessで保護したホスト版の実RSSから一覧と記事の本文・画像を返す                            |
+| `server/rss-api.ts`、`server/sources.ts` | 一覧用の実RSSを取得し、ローカル版に限り記事の本文・画像を返す                                                   |
 | `server/worker.ts`                       | WorkerからRSSのAPIを呼び出す                                                                                    |
 
-画面は同じオリジンの `GET /api/news`、`GET /api/news?after=…`、`GET /api/articles/:id` を使います。次ページは現在の末尾より古い項目を返します。同時刻の記事は記事IDで順序を決めます。
+一覧は同じオリジンの `GET /api/news` と `GET /api/news?after=…` を使います。`GET /api/articles/:id` はローカル版専用です。次ページは現在の末尾より古い項目を返します。同時刻の記事は記事IDで順序を決めます。
 
 ## 追加フィードと中継の範囲
 
@@ -20,9 +20,9 @@
 - 一般のフィードはブラウザから資格情報・参照元なしで直接GETします。同時取得は3件までです。登録時は1件ずつ確認し、通信やCORSで応答を取得できなくても入力URLをサーバーに送りません。
 - `src/feed.ts` でHTTPSの標準ポート、公開用ドメイン名、1024文字以内のURLに限定します。IPリテラル、ローカル用の名前、資格情報、リダイレクトを拒否します。クエリは `feed` または `format` で rss / rss2 / atom / xml を指定する場合だけ許可します。秘密を含むパスは判別できないので入力禁止です。
 - 8秒、展開後1 MiBまでのUTF-8のXML系レスポンスを対象に、DTDを拒否し、RSSのchannelまたはAtomのfeedから最大50件を読みます。見出し、リンク、配信元、日時、言語と識別用の情報だけを取り出します。見出しはテキストで描画します。
-- Workerの取得先は `server/sources.ts` の5配信に固定します。URLを指定するAPIはありません。記事IDは配信元に照合し、フィード本体にある記事だけを返します。利用者のヘッダーを転送せず、リダイレクトを追いません。リクエストURLの上限は8192文字、配信ごとに8秒・2 MiBまでです。
+- Workerの取得先は `server/sources.ts` の5配信に固定します。URLを指定するAPIはありません。公開版のAPIは一覧専用で、見出しとリンクなどのメタデータだけを返します。記事本文や画像は配信しません。利用者のヘッダーを転送せず、リダイレクトを追いません。リクエストURLの上限は8192文字、配信ごとに8秒・2 MiBまでです。
 - Workerの実行インスタンスごとに、同時6件・直近60秒間で30件までの上流取得に制限します。失敗も数え、超過時は429を返します。[Workersのfetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) は私設IP等に解決される接続を拒否します。ブラウザではDNSの解決先を固定できません。
-- インスタンス間の合算はできず、[Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) でも拠点ごとの概算です。公開前に[Freeの上限](https://developers.cloudflare.com/workers/platform/limits/)、配信元への負荷、本文・画像の利用条件を別途確認します。
+- インスタンス間の合算はできず、[Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) でも拠点ごとの概算です。配信先を増やす際は[Freeの上限](https://developers.cloudflare.com/workers/platform/limits/)、配信元への負荷と利用条件を確認します。
 
 ## 保存形式
 
@@ -41,9 +41,7 @@
 
 開発とプレビューのサーバーはループバックで起動し、RSSのAPIもループバックからのリクエストに限定します。ローカルの記事画面はフィードの本文または抜粋を使います。記事ページへのアクセスが必要な場合は利用者が原文リンクを開きます。
 
-Cloudflare上でも同じRSSから見出し・本文または抜粋・画像を取得します。プレビューURLは無効です。画面とAPIはCloudflare Accessで保護し、一覧と本文のHTTPレスポンスには private, no-store を指定します。
-
-Cloudflare AccessのWorker単位の「All traffic」で画面とAPIを一括保護します。利用者の条件は[Accessの運用手順](../infra/access/README.md)に従い、共有ポリシーを使う他のアプリへの影響も確認します。URLを有効にしたら、未ログインで画面とAPIが認証を求めることを確認します。
+Cloudflare 上の一覧 API は見出しと配信元へのリンクなどを返します。プレビューURLは無効です。レスポンスには private, no-store を指定します。
 
 ## 検証と運用
 

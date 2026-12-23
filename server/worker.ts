@@ -1,4 +1,4 @@
-import { rssApi } from "./rss-api.ts";
+import { listNews } from "./rss-api.ts";
 
 // Only the fixed feeds in sources.ts are fetched here. Bound upstream work
 // per isolate, including failed requests. This is not a global quota.
@@ -34,16 +34,11 @@ export default {
       return new Response(null, { status: 403 });
     if (request.url.length > 8192) return new Response(null, { status: 414 });
     const { pathname, searchParams } = new URL(request.url);
-    const list = pathname === "/api/news";
-    if (!list && !pathname.startsWith("/api/articles/"))
-      return new Response(null, { status: 404 });
+    if (pathname !== "/api/news") return new Response(null, { status: 404 });
     const after = searchParams.get("after") ?? undefined;
     const selection = searchParams.get("sources") ?? undefined;
-    if (
-      searchParams.size &&
-      (!list || searchParams.size !== 1 || !(after || selection))
-    )
+    if (searchParams.size && (searchParams.size !== 1 || !(after || selection)))
       return new Response(null, { status: 400 });
-    return rssApi(pathname, after, selection, limited);
+    return listNews(after, selection, { limit: limited });
   },
 };
