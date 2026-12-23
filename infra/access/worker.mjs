@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 const name = "basketball-news";
+export const peerName = "supermarket-flyers";
 const id = (v) => typeof v === "string" && /^[a-f0-9]{32}$/.test(v);
 const minute = () => Math.floor(Date.now() / 60000);
 
@@ -11,7 +12,7 @@ function digest(env, account, worker, host, time) {
     !/^[1-9]\d*$/.test(env.GITHUB_RUN_ID) ||
     env.GITHUB_RUN_ATTEMPT !== "1" ||
     !/^[a-f0-9]{40}$/.test(env.GITHUB_SHA) ||
-    !/^basketball-news\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/.test(
+    !/^(?:basketball-news|supermarket-flyers)\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/.test(
       host,
     )
   )
@@ -47,11 +48,12 @@ export function verified(env, e, now = minute()) {
   return false;
 }
 
-export async function lookup(env, request = fetch) {
+export async function lookup(env, request = fetch, worker = name) {
+  if (worker !== name && worker !== peerName) throw new Error();
   const { ACCESS_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = env;
   if (!id(account) || !token || !/^[^\s]+$/.test(token)) throw new Error();
   const response = await request(
-    `https://api.cloudflare.com/client/v4/accounts/${account}/workers/workers/${name}`,
+    `https://api.cloudflare.com/client/v4/accounts/${account}/workers/workers/${worker}`,
     {
       method: "GET",
       redirect: "error",
@@ -65,13 +67,16 @@ export async function lookup(env, request = fetch) {
     success !== true ||
     !Array.isArray(errors) ||
     errors.length ||
-    result.name !== name ||
+    result.name !== worker ||
     result.subdomain?.enabled !== true
   )
     throw new Error();
   const url = result.subdomain.url;
   const host = new URL(url).hostname;
-  if (url !== `https://${host}` && url !== `https://${host}/`)
+  if (
+    !host.startsWith(`${worker}.`) ||
+    (url !== `https://${host}` && url !== `https://${host}/`)
+  )
     throw new Error();
   return {
     tag: result.id,

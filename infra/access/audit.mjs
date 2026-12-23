@@ -1,7 +1,10 @@
 import { isDeepStrictEqual as equal } from "node:util";
-import { knownWorkerShape } from "./application-payload.mjs";
+import {
+  knownWorkerShape,
+  workerPreserveDraft,
+} from "./application-payload.mjs";
 import { checked } from "./preserve.mjs";
-import { verified } from "./worker.mjs";
+import { lookup, peerName, verified } from "./worker.mjs";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const hostname =
@@ -31,7 +34,7 @@ function target(app, e, env) {
   );
 }
 
-function unrelated(app, e, account, workerIds) {
+function unrelated(app, e, account, workerIds, peerHost) {
   if (
     app.type !== "self_hosted" ||
     !Array.isArray(app.destinations) ||
@@ -68,7 +71,8 @@ function unrelated(app, e, account, workerIds) {
   const separate = (uri) =>
     typeof uri === "string" &&
     hostname.test(uri.split("/")[0]) &&
-    uri.split("/")[0] !== e.hostname;
+    uri.split("/")[0] !== e.hostname &&
+    uri.split("/")[0] !== peerHost;
   return (
     app.destinations.every((d) => d?.type === "public" && separate(d.uri)) &&
     (app.domain === undefined || separate(app.domain)) &&
@@ -143,6 +147,9 @@ export async function audit(env, input, request) {
       throw new Error();
     return body;
   }
+  const peer = await lookup(env, request, peerName);
+  const peerHost = input.hostname.replace(/^basketball-news\./, `${peerName}.`);
+  checked(peer.host === peerHost && peer.tag !== input.worker_id);
   const { result: apps, result_info: info } = await get(
     "apps?page=1&per_page=50",
   );
@@ -160,61 +167,121 @@ export async function audit(env, input, request) {
   )
     throw new Error();
 
-  // Discover identifiers only within the verified Worker binding.
-  const listed = one(
-    apps.filter((a) =>
-      a.destinations?.some?.(
-        (d) => d?.type === "worker" && d.worker_id === input.worker_id,
+  // Bind both names to live IDs before trusting either Access projection.
+  function findWorker(workerId) {
+    const listed = one(
+      apps.filter((a) =>
+        a.destinations?.some?.(
+          (d) => d?.type === "worker" && d.worker_id === workerId,
+        ),
       ),
-    ),
-  );
-  checked(listed);
-  const expected = {
-    hostname: input.hostname,
-    path: input.path,
-    worker_id: input.worker_id,
-    precedence: input.precedence,
-    auto_redirect: input.auto_redirect,
-    google_idp_id: one(listed.allowed_idps),
-    app_name: listed.name,
-    application_id: listed.id,
-    policy_id: one(listed.policies)?.id,
-    session_duration: listed.session_duration,
-  };
-  const workerIds = new Set([expected.worker_id]);
+    );
+    checked(listed);
+    return listed;
+  }
+  const listed = findWorker(input.worker_id);
+  const peerListed = findWorker(peer.tag);
+  const policyId = one(listed.policies)?.id;
+  const googleIdp = one(listed.allowed_idps);
+  const ids = new Set([listed.id, peerListed.id]);
+  const workerIds = new Set([input.worker_id, peer.tag]);
   checked(
-    text(expected.google_idp_id, uuid) &&
-      input.confirmGoogleIdp(expected.google_idp_id) &&
-      text(expected.policy_id, uuid) &&
-      text(expected.app_name, /^\S.{0,254}$/) &&
-      text(expected.session_duration, /^(?:\d+(?:ms|s|m|h))+$/) &&
-      target(listed, expected, env) &&
+    ids.size === 2 &&
+      text(googleIdp, uuid) &&
+      input.confirmGoogleIdp(googleIdp) &&
+      text(policyId, uuid) &&
       apps.every(
         (a) =>
-          a.id === expected.application_id ||
-          unrelated(a, expected, account, workerIds),
+          ids.has(a.id) ||
+          unrelated(
+            a,
+            { hostname: input.hostname, policy_id: policyId },
+            account,
+            workerIds,
+            peerHost,
+          ),
       ),
   );
-  const { result: app } = await get(`apps/${expected.application_id}`);
+
+  async function binding(summary, workerId, host, proof, policy) {
+    const expected = {
+      hostname: host,
+      path: input.path,
+      worker_id: workerId,
+      precedence: input.precedence,
+      auto_redirect: input.auto_redirect,
+      google_idp_id: googleIdp,
+      app_name: summary.name,
+      application_id: summary.id,
+      policy_id: policyId,
+      session_duration: summary.session_duration,
+    };
+    const context = { ...env, WORKER_PROOF: proof };
+    checked(
+      text(summary.name, /^\S.{0,254}$/) &&
+        text(summary.session_duration, /^(?:\d+(?:ms|s|m|h))+$/) &&
+        one(summary.policies)?.id === policyId &&
+        verified(context, expected) &&
+        target(summary, expected, context),
+    );
+    const { result: app } = await get(`apps/${summary.id}`);
+    checkBinding(summary, policy, expected, context);
+    checkBinding(app, policy, expected, context);
+    const body = workerPreserveDraft(summary, app, expected, account, policy);
+    checked(body);
+    return { app, expected, body };
+  }
+
+  const { result: policy } = await get(`policies/${policyId}`);
   checked(
-    app.id === expected.application_id &&
-      one(app.policies)?.id === expected.policy_id &&
-      target(app, expected, env),
-  );
-  const { result: policy } = await get(`policies/${expected.policy_id}`);
-  checked(
-    policy.id === expected.policy_id &&
+    policy.id === policyId &&
       text(policy.name, /^\S.{0,254}$/) &&
       policy.decision === "allow" &&
       policy.reusable === true &&
-      policy.app_count === 1 &&
+      policy.app_count === 2 &&
       input.acceptedIncludes(policy.include) &&
-      equal(policy.require, [
-        { login_method: { id: expected.google_idp_id } },
-      ]) &&
+      equal(policy.require, [{ login_method: { id: googleIdp } }]) &&
       equal(policy.exclude, []),
   );
-  checkBinding(app, policy, expected, env);
-  checkBinding(listed, policy, expected, env);
-  return { policy, expected, listed, app };
+  const { result: usage, result_info: page = {} } = await get(
+    `policies/${policyId}/usage?page=1&per_page=50`,
+  );
+  checked(
+    Object.getPrototypeOf(page) === Object.prototype &&
+      equal(usage.cross_account, []) &&
+      Array.isArray(usage.apps) &&
+      usage.apps.length === 2 &&
+      equal(new Set(usage.apps.map((a) => a.id)), ids) &&
+      (page.page === undefined || page.page === 1) &&
+      (page.count === undefined || page.count === 2) &&
+      (page.total_count === undefined || page.total_count === 2) &&
+      (page.total_pages === undefined || page.total_pages === 1) &&
+      (page.per_page === undefined || page.per_page === 50),
+  );
+  const {
+    app,
+    expected,
+    body: appBody,
+  } = await binding(
+    listed,
+    input.worker_id,
+    input.hostname,
+    env.WORKER_PROOF,
+    policy,
+  );
+  const other = await binding(
+    peerListed,
+    peer.tag,
+    peerHost,
+    peer.proof,
+    policy,
+  );
+  return {
+    policy,
+    expected,
+    listed,
+    app,
+    appBody,
+    peer: { id: peerListed.id, body: other.body, host: peerHost },
+  };
 }

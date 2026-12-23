@@ -215,7 +215,7 @@ export function workerPreserveDraft(
     seconds(app.session_duration) === null ||
     policy?.id !== expected.policy_id ||
     policy.reusable !== true ||
-    policy.app_count !== 1 ||
+    policy.app_count !== 2 ||
     policy.decision !== "allow"
   ) {
     report("WORKER_PRECONDITION_FAILED");
