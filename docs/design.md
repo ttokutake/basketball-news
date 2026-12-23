@@ -29,9 +29,9 @@
 
 開発とプレビューのサーバーはループバックで起動し、RSSのAPIもループバックからのリクエストに限定します。ローカルの記事画面はフィードの本文または抜粋を使います。記事ページへのアクセスが必要な場合は利用者が原文リンクを開きます。
 
-Cloudflare上でも同じRSSから見出し・本文または抜粋・画像を取得します。プレビューURLは無効です。画面とAPIは本人のみを許可するCloudflare Accessで保護し、一覧と本文のHTTPレスポンスには private, no-store を指定します。
+Cloudflare上でも同じRSSから見出し・本文または抜粋・画像を取得します。プレビューURLは無効です。画面とAPIはCloudflare Accessで保護し、一覧と本文のHTTPレスポンスには private, no-store を指定します。
 
-Cloudflare AccessのWorker単位の「All traffic」で画面とAPIを一括保護します。URLを有効にする前に、メールアドレス1件だけを許可するか、Cloudflareアカウントのメンバーが本人1人だけであることを確認します。URLを有効にしたら、未ログインで画面とAPIが認証を求めることを確認します。
+Cloudflare AccessのWorker単位の「All traffic」で画面とAPIを一括保護します。利用者の条件は[Accessの運用手順](../infra/access/README.md)に従い、共有ポリシーを使う他のアプリへの影響も確認します。URLを有効にしたら、未ログインで画面とAPIが認証を求めることを確認します。
 
 ## 検証と運用
 
@@ -59,4 +59,4 @@ GitHub Actionsの `verify` は整形・lint、未使用ファイルの検出（`
 
 配信結果が不明な場合は再送せず、Cloudflare の Deployments でバージョンのメッセージと main SHA を照合します。復旧時は main の更新を止め、配信終了後に [Rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) で直前の正常版に戻します。未認証時の画面・API の Access 転送とログイン後の記事表示を確認します。
 
-必須チェック `Workers Builds / production drift` は [Access の照合](../.github/workflows/access-drift.yml) に使う既存の名前です。保護された main のコードで本番・main・PR の宣言を比較します。[main の反映](../.github/workflows/access-apply.yml) では変更が必要な場合だけ、元の設定を暗号化して保存し、反映後に読み戻します。共有ポリシーの影響範囲と復元方法は [Access 運用](../infra/access/README.md) を参照してください。
+必須チェック `Workers Builds / production drift` は [Access の照合](../.github/workflows/access-drift.yml) に使う既存の名前です。保護された main のコードで本番・main・PR の宣言を比較します。すべて一致した場合のみ通過します。このリポジトリから Access は更新しません。共有ポリシーの範囲と移管手順は [Access 運用](../infra/access/README.md) を参照してください。

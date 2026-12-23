@@ -1,50 +1,35 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import { checked } from "./preserve.mjs";
 
-const alias = /^[a-z][a-z0-9-]{0,31}$/;
 const email = /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
 export function validMembers(names) {
-  return (
-    Array.isArray(names) &&
-    names.length >= 1 &&
-    names.length <= 8 &&
-    names.every((n) => typeof n === "string" && alias.test(n)) &&
-    names.includes("owner") &&
-    equal(names, [...new Set(names)].sort())
-  );
+  return equal(names, ["owner", "partner"]);
 }
 
-export function policyMembers(env, base, desired) {
-  const aliases = [...base.email_aliases, ...desired.email_aliases];
-  // Pairs preserve duplicate aliases for validation. A JSON object would
-  // silently keep only the last value for a repeated key.
-  const entries = aliases.some((name) => name !== "owner")
-    ? JSON.parse(env.ACCESS_ALLOWED_EMAILS_JSON)
-    : [];
-  checked(Array.isArray(entries) && entries.length <= 7);
-  entries.push(["owner", env.ACCESS_OWNER_EMAIL]);
-  const byName = new Map();
-  const byEmail = new Map();
-  const seen = new Set();
-  for (const pair of entries) {
-    checked(Array.isArray(pair) && pair.length === 2);
-    const [name, address] = pair;
-    checked(
-      typeof name === "string" &&
-        alias.test(name) &&
-        !byName.has(name) &&
+export function policyMembers(env) {
+  // Retain the existing read environment's pair format for the handoff.
+  const entries = JSON.parse(env.ACCESS_ALLOWED_EMAILS_JSON);
+  checked(
+    Array.isArray(entries) &&
+      entries.length === 1 &&
+      Array.isArray(entries[0]) &&
+      entries[0].length === 2 &&
+      entries[0][0] === "partner",
+  );
+  const addresses = [env.ACCESS_OWNER_EMAIL, entries[0][1]];
+  checked(
+    addresses.every(
+      (address) =>
         typeof address === "string" &&
         address.length <= 254 &&
-        email.test(address) &&
-        !seen.has(address.toLowerCase()),
-    );
-    // Reject case-only collisions, but never fold an address for lookup or PUT.
-    seen.add(address.toLowerCase());
-    byName.set(name, address);
-    byEmail.set(address, name);
-  }
-  checked(aliases.every((name) => byName.has(name)));
+        email.test(address),
+    ) && addresses[0].toLowerCase() !== addresses[1].toLowerCase(),
+  );
+  const byEmail = new Map([
+    [addresses[0], "owner"],
+    [addresses[1], "partner"],
+  ]);
   return {
     read(rules) {
       if (!Array.isArray(rules)) return null;
@@ -65,10 +50,6 @@ export function policyMembers(env, base, desired) {
       }
       names.sort();
       return validMembers(names) ? names : null;
-    },
-    write(names) {
-      checked(validMembers(names) && names.every((name) => byName.has(name)));
-      return names.map((name) => ({ email: { email: byName.get(name) } }));
     },
   };
 }

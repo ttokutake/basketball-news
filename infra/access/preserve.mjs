@@ -1,9 +1,3 @@
-import {
-  createCipheriv,
-  createDecipheriv,
-  hkdfSync,
-  randomBytes,
-} from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
 
 export function checked(ok) {
@@ -71,7 +65,7 @@ const oneRule = (value, key, field, pattern) =>
   typeof value[0][key][field] === "string" &&
   pattern.test(value[0][key][field]);
 
-export function policyPayload(policy, policyId) {
+export function checkPolicy(policy, policyId) {
   checked(
     record(policy) &&
       Object.keys(policy).every((k) => known.has(k)) &&
@@ -112,68 +106,6 @@ export function policyPayload(policy, policyId) {
             Number.isFinite(Date.parse(policy[k]))),
       ),
   );
-  return Object.fromEntries(
-    writable.filter((k) => own(policy, k)).map((k) => [k, policy[k]]),
-  );
-}
-
-const capsuleSize = 8192;
-function wrapKey(scope, token, nonce) {
-  return Buffer.from(
-    hkdfSync(
-      "sha256",
-      token,
-      nonce,
-      JSON.stringify(["access-rollback/v1", scope]),
-      32,
-    ),
-  );
-}
-
-export function backup(scope, token, body) {
-  const input = Buffer.from(JSON.stringify(body));
-  checked(input.length <= capsuleSize - 2);
-  const nonce = randomBytes(12);
-  const key = wrapKey(scope, token, nonce);
-  const block = Buffer.alloc(capsuleSize);
-  block.writeUInt16BE(input.length);
-  input.copy(block, 2);
-  try {
-    const aes = createCipheriv("aes-256-gcm", key, nonce);
-    return Buffer.concat([
-      nonce,
-      aes.update(block),
-      aes.final(),
-      aes.getAuthTag(),
-    ]);
-  } finally {
-    key.fill(0);
-    block.fill(0);
-    input.fill(0);
-  }
-}
-
-export function restoreBody(scope, token, capsule) {
-  checked(Buffer.isBuffer(capsule) && capsule.length === capsuleSize + 28);
-  const nonce = capsule.subarray(0, 12);
-  const key = wrapKey(scope, token, nonce);
-  try {
-    const aes = createDecipheriv("aes-256-gcm", key, nonce);
-    aes.setAuthTag(capsule.subarray(-16));
-    const block = Buffer.concat([
-      aes.update(capsule.subarray(12, -16)),
-      aes.final(),
-    ]);
-    try {
-      const length = block.readUInt16BE();
-      checked(length > 0 && length <= capsuleSize - 2);
-      return JSON.parse(block.subarray(2, 2 + length).toString("utf8"));
-    } finally {
-      block.fill(0);
-    }
-  } finally {
-    key.fill(0);
-  }
 }
 
 // Accept only explicit, bounded lifetimes from either Access resource.
