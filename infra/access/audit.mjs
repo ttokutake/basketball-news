@@ -31,7 +31,8 @@ function target(app, e, env) {
   );
 }
 
-function unrelated(app, e, account, workerIds) {
+function unrelated(app, e, account, workerIds, mark) {
+  mark("PEER_POLICY_OR_SCHEMA");
   if (
     app.type !== "self_hosted" ||
     !Array.isArray(app.destinations) ||
@@ -44,6 +45,7 @@ function unrelated(app, e, account, workerIds) {
   )
     return false;
   // Only an exact single-Worker binding is disjoint by ID alone.
+  mark("PEER_ROUTE");
   const dest = one(app.destinations);
   if (dest?.type === "worker") {
     const id = dest.worker_id;
@@ -53,15 +55,20 @@ function unrelated(app, e, account, workerIds) {
       workerIds.has(id) ||
       !equal(dest, { type: "worker", worker_id: id }) ||
       Object.hasOwn(app, "domain") ||
-      Object.hasOwn(app, "self_hosted_domains") ||
+      Object.hasOwn(app, "self_hosted_domains")
+    )
+      return false;
+    mark("PEER_WORKER_BINDING");
+    if (
       (app.uid !== undefined && app.uid !== app.id) ||
       !link ||
       (link.uid !== undefined && link.uid !== link.id) ||
       (link.account_id !== undefined && link.account_id !== account) ||
-      (link.app_count !== undefined && link.app_count !== 1) ||
-      !knownWorkerShape(app, link)
+      (link.app_count !== undefined && link.app_count !== 1)
     )
       return false;
+    mark("PEER_FIELDS");
+    if (!knownWorkerShape(app, link)) return false;
     workerIds.add(id);
     return true;
   }
@@ -110,7 +117,8 @@ function checkBinding(app, policy, e, env) {
   );
 }
 
-export async function audit(env, input, request) {
+export async function audit(env, input, request, mark = () => {}) {
+  mark("VALIDATION");
   const { ACCESS_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = env;
   checked(
     input.path === "/" &&
@@ -143,9 +151,11 @@ export async function audit(env, input, request) {
       throw new Error();
     return body;
   }
+  mark("LIST");
   const { result: apps, result_info: info } = await get(
     "apps?page=1&per_page=50",
   );
+  mark("INVENTORY");
   if (
     !Array.isArray(apps) ||
     info?.page !== 1 ||
@@ -161,6 +171,7 @@ export async function audit(env, input, request) {
     throw new Error();
 
   // Discover identifiers only within the verified Worker binding.
+  mark("WORKER_MATCH");
   const listed = one(
     apps.filter((a) =>
       a.destinations?.some?.(
@@ -182,39 +193,51 @@ export async function audit(env, input, request) {
     session_duration: listed.session_duration,
   };
   const workerIds = new Set([expected.worker_id]);
+  mark("IDP_SELECTOR");
   checked(
     text(expected.google_idp_id, uuid) &&
-      input.confirmGoogleIdp(expected.google_idp_id) &&
-      text(expected.policy_id, uuid) &&
+      input.confirmGoogleIdp(expected.google_idp_id),
+  );
+  mark("LIST_BINDING");
+  checked(
+    text(expected.policy_id, uuid) &&
       text(expected.app_name, /^\S.{0,254}$/) &&
       text(expected.session_duration, /^(?:\d+(?:ms|s|m|h))+$/) &&
       target(listed, expected, env) &&
       apps.every(
         (a) =>
           a.id === expected.application_id ||
-          unrelated(a, expected, account, workerIds),
+          unrelated(a, expected, account, workerIds, mark),
       ),
   );
+  mark("APP");
   const { result: app } = await get(`apps/${expected.application_id}`);
+  mark("APP_BINDING");
   checked(
     app.id === expected.application_id &&
       one(app.policies)?.id === expected.policy_id &&
       target(app, expected, env),
   );
+  mark("POLICY");
   const { result: policy } = await get(`policies/${expected.policy_id}`);
+  mark("POLICY_BINDING");
   checked(
     policy.id === expected.policy_id &&
       text(policy.name, /^\S.{0,254}$/) &&
       policy.decision === "allow" &&
       policy.reusable === true &&
-      policy.app_count === 1 &&
-      input.acceptedIncludes(policy.include) &&
-      equal(policy.require, [
-        { login_method: { id: expected.google_idp_id } },
-      ]) &&
+      policy.app_count === 1,
+  );
+  mark("POLICY_INCLUDE");
+  checked(input.acceptedIncludes(policy.include));
+  mark("POLICY_LOGIN");
+  checked(
+    equal(policy.require, [{ login_method: { id: expected.google_idp_id } }]) &&
       equal(policy.exclude, []),
   );
+  mark("DETAIL_CONDITIONS");
   checkBinding(app, policy, expected, env);
+  mark("LIST_CONDITIONS");
   checkBinding(listed, policy, expected, env);
   return { policy, expected, listed, app };
 }

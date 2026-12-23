@@ -126,9 +126,11 @@ function omitDuration({ session_duration: _, ...rest }) {
   return rest;
 }
 
-async function observe(env, declaration, request, members) {
+async function observe(env, declaration, request, members, mark = () => {}) {
   const account = env.ACCESS_ACCOUNT_ID;
+  mark("WORKER");
   const meta = await lookup(env, request);
+  mark("WORKER_HOST");
   checked(meta.host === host);
   const { policy, expected, app, listed } = await audit(
     { ...env, WORKER_PROOF: meta.proof },
@@ -143,12 +145,16 @@ async function observe(env, declaration, request, members) {
       acceptedIncludes: (include) => members.read(include) !== null,
     },
     request,
+    mark,
   );
+  mark("APP_PRESERVE");
   checked(expected.worker_id === meta.tag && expected.hostname === host);
   const appBody = workerPreserveDraft(listed, app, expected, account, policy);
   checked(appBody);
   const scope = { repo, account, app: app.id, policy: policy.id };
+  mark("POLICY_PRESERVE");
   const policyBody = policyPayload(policy, expected.policy_id);
+  mark("DURATION");
   const actual = make(
     hours(app.session_duration),
     hours(policy.session_duration),
@@ -213,10 +219,31 @@ function declarations(env, baseRaw, desiredRaw) {
 }
 
 export async function planAccess(env, baseRaw, desiredRaw, request = fetch) {
+  // Only fixed stage names reach the log. Never interpolate request or error data.
+  let stage = "INPUT";
+  const mark = (name) => {
+    stage = name;
+  };
+  const read = async (url, options) => {
+    const endpoint = stage;
+    stage = `${endpoint}_NETWORK`;
+    const response = await request(url, options);
+    const suffix =
+      response.status === 200
+        ? "RESPONSE"
+        : response.status === 401
+          ? "HTTP_401"
+          : response.status === 403
+            ? "HTTP_403"
+            : "HTTP_OTHER";
+    stage = `${endpoint}_${suffix}`;
+    return response;
+  };
   try {
     checked(credentials(env));
     const { base, desired, members } = declarations(env, baseRaw, desiredRaw);
-    const live = await observe(env, base, request, members);
+    const live = await observe(env, base, read, members, mark);
+    mark("COMPARE");
     const plan = threeWay(base, desired, live.actual);
     if (!plan.field) return plan;
     return {
@@ -224,7 +251,7 @@ export async function planAccess(env, baseRaw, desiredRaw, request = fetch) {
       reference: planReference(env, base, desired, members, live),
     };
   } catch {
-    return { status: "STOP: ACCESS_SCOPE_OR_SCHEMA" };
+    return { status: `STOP: ACCESS_${stage}` };
   }
 }
 

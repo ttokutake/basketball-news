@@ -336,7 +336,20 @@ for (const [name, mutate] of Object.entries({
     const base = f.raw(f.baseline);
     const change = f.raw({ ...f.baseline, app_hours: 23 });
     const plan = await planAccess(f.env, base, change, f.request);
-    assert.deepEqual(plan, { status: "STOP: ACCESS_SCOPE_OR_SCHEMA" });
+    const stage =
+      {
+        "same Worker": "WORKER_MATCH",
+        "unknown route": "PEER_FIELDS",
+        "unknown policy field": "PEER_FIELDS",
+        "shared peer count": "PEER_WORKER_BINDING",
+        "conflicting policy alias": "PEER_WORKER_BINDING",
+        "shared policy": "PEER_POLICY_OR_SCHEMA",
+        "no policy": "PEER_WORKER_BINDING",
+        "foreign account": "PEER_WORKER_BINDING",
+        "shared target count": "POLICY_BINDING",
+        "different login": "POLICY_LOGIN",
+      }[name] ?? "PEER_ROUTE";
+    assert.deepEqual(plan, { status: `STOP: ACCESS_${stage}` });
     assert.ok(f.requests.every(([, method]) => method === "GET"));
   });
 }
@@ -486,26 +499,69 @@ for (const [name, mutate] of Object.entries({
   });
 }
 
-test("read failures stop at the failed GET without exposing API details", async () => {
-  for (const failure of [
-    () => ({ status: 403 }),
-    () => ({
-      status: 200,
-      json: () => ({ success: false, errors: ["private"] }),
-    }),
-    () => {
-      throw new Error("private");
+test("GET failures report only the operation and fixed failure class", async () => {
+  for (const [index, endpoint] of [
+    "WORKER",
+    "LIST",
+    "APP",
+    "POLICY",
+  ].entries()) {
+    for (const [label, failure] of Object.entries({
+      HTTP_401: () => new Response("private", { status: 401 }),
+      HTTP_403: () => new Response("private", { status: 403 }),
+      HTTP_OTHER: () => new Response("private", { status: 503 }),
+      RESPONSE: () => Response.json({ success: false, errors: ["private"] }),
+      NETWORK: () => {
+        throw new Error("private");
+      },
+    })) {
+      const f = reconcileFixture();
+      const base = f.raw(f.baseline);
+      const methods = [];
+      const plan = await planAccess(f.env, base, base, (url, options) => {
+        methods.push(options.method);
+        return methods.length === index + 1
+          ? failure()
+          : f.request(url, options);
+      });
+      assert.deepEqual(plan, { status: `STOP: ACCESS_${endpoint}_${label}` });
+      assert.deepEqual(methods, Array(index + 1).fill("GET"));
+    }
+  }
+});
+
+test("validation failures cannot expose fields, identities or raw values", async () => {
+  for (const [stage, mutate] of Object.entries({
+    INPUT: (f) => {
+      f.env.ACCESS_OWNER_EMAIL = "";
     },
-  ]) {
+    INVENTORY: (f) => {
+      f.info.total_pages = 2;
+    },
+    APP_BINDING: (f) => {
+      f.apps[0] = structuredClone(f.app);
+      f.app.domain = "private";
+    },
+    POLICY_INCLUDE: (f) => {
+      f.policy.include[0].email.email = "private@example.org";
+    },
+    DETAIL_CONDITIONS: (f) => {
+      f.app.auto_redirect_to_identity = false;
+    },
+    APP_PRESERVE: (f) => {
+      f.app.private = true;
+    },
+    POLICY_PRESERVE: (f) => {
+      f.policy.private = true;
+    },
+  })) {
     const f = reconcileFixture();
+    mutate(f);
     const base = f.raw(f.baseline);
-    const methods = [];
-    const plan = await planAccess(f.env, base, base, (url, options) => {
-      methods.push(options.method);
-      return methods.length === 2 ? failure() : f.request(url, options);
+    assert.deepEqual(await planAccess(f.env, base, base, f.request), {
+      status: `STOP: ACCESS_${stage}`,
     });
-    assert.deepEqual(plan, { status: "STOP: ACCESS_SCOPE_OR_SCHEMA" });
-    assert.deepEqual(methods, ["GET", "GET"]);
+    assert.ok(f.requests.every(([, method]) => method === "GET"));
   }
 });
 
@@ -742,7 +798,7 @@ test("redirection, IdP, stale state, a different unmanaged lifetime and no autho
         f.request,
       )
     ).status,
-    "STOP: ACCESS_SCOPE_OR_SCHEMA",
+    "STOP: ACCESS_IDP_SELECTOR",
   );
   const tampered = Buffer.from(opts.capsule);
   tampered[100] ^= 1;
