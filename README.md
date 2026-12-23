@@ -17,14 +17,8 @@ pnpm dev
 
 利用者から見た動作は [仕様](docs/spec.md)、配信元・キャッシュ・テストとデプロイの詳細は [設計](docs/design.md) を参照してください。
 
-## 本番配信と Access
+## 本番配信
 
-[GitHub Actions](.github/workflows/ci.yml) が保護された main から [Wrangler](wrangler.jsonc) で直接配信します。[Access の宣言と運用](infra/access/README.md) はアプリの配信と分けて管理します。
+[GitHub Actions](.github/workflows/ci.yml) が保護された main から [Wrangler](wrangler.jsonc) で直接配信します。
 
-GitHub のリポジトリ変数 `CLOUDFLARE_ACCOUNT_ID` を共用し、以下の Environment はどちらも main のみに制限します。
-
-| Environment             | Secret                    | 用途と必要な権限                                                                                                                                            |
-| ----------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cloudflare-read`       | `CLOUDFLARE_READ_TOKEN`   | Access の照合。対象アカウントの Workers Metadata Read、Access: Apps Read、Access: Policies Read                                                             |
-| `cloudflare-production` | `CLOUDFLARE_WRITE_TOKEN`  | Access の反映と読み戻し。上記の読み取り権限に加えて Access: Apps Edit、Access: Policies Edit                                                                |
-| `cloudflare-production` | `CLOUDFLARE_DEPLOY_TOKEN` | 配信専用。[アカウント所有トークン](https://developers.cloudflare.com/workers/authorization/)で Individual Workers の `basketball-news` のみに Editor を付与 |
+リポジトリ変数に `CLOUDFLARE_ACCOUNT_ID` を設定します。main 専用の Environment `cloudflare-production` に、配信用の Secret `CLOUDFLARE_DEPLOY_TOKEN` を登録します。[アカウント所有トークン](https://developers.cloudflare.com/workers/authorization/)の Individual Workers で `basketball-news` のみに Editor を付与します。
