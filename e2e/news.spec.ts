@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { ARTICLE_TTL, type Headline } from "../src/news";
+import { withSavedFeeds } from "./subscriptions";
 
 const fixtures: Headline[] = [
   {
@@ -23,6 +24,7 @@ const fixtures: Headline[] = [
 ];
 
 test.beforeEach(async ({ page }) => {
+  await withSavedFeeds(page);
   await page.route("**/api/news", (route) =>
     route.fulfill({ json: { items: fixtures, unavailable: [] } }),
   );
