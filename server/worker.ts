@@ -1,10 +1,44 @@
-import { rssApi } from "./rss-api.ts";
+import { listNews } from "./rss-api.ts";
+
+// Only the fixed feeds in sources.ts are fetched here. Bound upstream work
+// per isolate, including failed requests. This is not a global quota.
+let active = 0;
+let starts: number[] = [];
+
+async function limited(cost: number, run: () => Promise<Response>) {
+  const now = Date.now();
+  starts = starts.filter((start) => now - start < 60_000);
+  if (active + cost > 6 || starts.length + cost > 30)
+    return new Response(null, {
+      status: 429,
+      headers: { "Retry-After": "60", "Cache-Control": "no-store" },
+    });
+  active += cost;
+  for (let i = 0; i < cost; i++) starts.push(now);
+  try {
+    return await run();
+  } finally {
+    active -= cost;
+  }
+}
 
 export default {
   async fetch(request: Request) {
     if (request.method !== "GET")
       return new Response(null, { status: 405, headers: { Allow: "GET" } });
+    const site = request.headers.get("sec-fetch-site");
+    if (
+      (site && site !== "same-origin" && site !== "none") ||
+      request.headers.has("X-Feed-URL")
+    )
+      return new Response(null, { status: 403 });
+    if (request.url.length > 8192) return new Response(null, { status: 414 });
     const { pathname, searchParams } = new URL(request.url);
-    return rssApi(pathname, searchParams.get("after") ?? undefined);
+    if (pathname !== "/api/news") return new Response(null, { status: 404 });
+    const after = searchParams.get("after") ?? undefined;
+    const selection = searchParams.get("sources") ?? undefined;
+    if (searchParams.size && (searchParams.size !== 1 || !(after || selection)))
+      return new Response(null, { status: 400 });
+    return listNews(after, selection, { limit: limited });
   },
 };

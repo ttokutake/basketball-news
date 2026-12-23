@@ -136,9 +136,6 @@ article .language {
   font-weight: 700;
   overflow-wrap: anywhere;
 }
-.headlines button:hover {
-  text-decoration: underline;
-}
 .metadata {
   font-size: 0.85rem;
   color: #49505d;
@@ -205,4 +202,229 @@ footer {
   flex: 1;
   height: 2px;
   background: currentColor;
+}
+
+.reader-header,
+.reader-header nav,
+.feeds li,
+.recommended,
+.remove-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+.reader-header {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-bottom: 1px solid #d9dbe0;
+}
+.reader-header nav {
+  gap: 1rem;
+}
+.reader-header nav a {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  color: #586270;
+  font-size: 0.925rem;
+  font-weight: 600;
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+}
+.reader-header nav a[aria-current] {
+  color: #254f91;
+  border-bottom-color: currentColor;
+}
+.reader-header .language {
+  margin-left: auto;
+  padding-bottom: 4px;
+}
+.headlines .external {
+  display: block;
+  font-weight: 700;
+  color: inherit;
+  padding: 0.5rem 0;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.external span {
+  color: #254f91;
+}
+.external:hover {
+  text-decoration: underline;
+}
+.metadata,
+[role="status"],
+.feeds {
+  overflow-wrap: anywhere;
+}
+.feeds form {
+  display: grid;
+  gap: 0.5rem;
+  margin: 1rem 0 1.5rem;
+  padding: 0.75rem;
+  border: 1px solid #d9dbe0;
+  background: white;
+  border-radius: 0.85rem;
+}
+.feeds label,
+.feeds h2 {
+  font-size: 1rem;
+  font-weight: 700;
+}
+.feeds form p {
+  margin: 0;
+}
+.feeds textarea {
+  resize: vertical;
+  box-sizing: border-box;
+  border: 1px solid #a0a4ab;
+  border-radius: 0.6rem;
+  min-height: 46px;
+  padding: 0.65rem;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+}
+.feeds button {
+  flex-shrink: 0;
+  color: #254f91;
+  border: 1px solid #d9dbe0;
+  border-radius: 0.6rem;
+  font-size: 0.9rem;
+}
+.feeds form button {
+  background: #254f91;
+  color: white;
+  min-width: 4.5rem;
+}
+.headlines button:hover {
+  text-decoration: underline;
+}
+.feeds button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.feeds form p,
+.feeds small,
+.feeds h2 span {
+  color: #586270;
+  font-size: 0.83rem;
+  line-height: 1.55;
+}
+.feeds small {
+  display: block;
+  margin-top: 0.25rem;
+}
+.feeds ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.4rem 0;
+}
+.feeds li,
+.recommended {
+  padding: 0.95rem 0;
+  justify-content: space-between;
+  border-top: 1px solid #d9dbe0;
+}
+.feeds li > div {
+  min-width: 0;
+}
+.feeds li:has(.remove-actions) {
+  flex-wrap: wrap;
+}
+.remove-actions {
+  margin-left: auto;
+}
+.feeds .failed,
+.feeds .remove {
+  color: #ac3027;
+}
+.recommended {
+  flex-wrap: wrap;
+}
+.feeds [role="status"] {
+  white-space: pre-line;
+  padding: 0.75rem;
+  border-radius: 0.6rem;
+  background: #e1ecff;
+  color: #254f91;
+}
+.empty {
+  line-height: 1.8;
+}
+@media (max-width: 420px) {
+  main {
+    padding: 0.8rem;
+  }
+  .reader-header nav {
+    gap: 0.7rem;
+  }
+  .reader-header nav a {
+    font-size: 0.875rem;
+  }
+  .reader-header .language select {
+    width: 6.8rem;
+  }
+}
+
+.reader-header nav svg {
+  display: none;
+}
+@media (max-width: 680px) {
+  :root {
+    --nav-height: calc(57px + max(6px, env(safe-area-inset-bottom)));
+  }
+  html:has(.reader-header) {
+    scroll-padding-bottom: var(--nav-height);
+  }
+  main {
+    padding-top: max(0.8rem, env(safe-area-inset-top));
+    padding-left: max(0.8rem, env(safe-area-inset-left));
+    padding-right: max(0.8rem, env(safe-area-inset-right));
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+  main:has(.reader-header) {
+    padding-bottom: calc(var(--nav-height) + 1rem);
+  }
+  .reader-header {
+    border: 0;
+  }
+  .reader-header nav {
+    position: fixed;
+    inset: auto 0 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    z-index: 2;
+    gap: 0.35rem;
+    padding: 6px max(0.75rem, env(safe-area-inset-right))
+      max(6px, env(safe-area-inset-bottom))
+      max(0.75rem, env(safe-area-inset-left));
+    background: white;
+    border-top: 1px solid #d9dbe0;
+  }
+  .reader-header nav a {
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: 2px;
+    min-height: 50px;
+    border: 0;
+    font-size: 0.875rem;
+    line-height: 1.25;
+    border-radius: 0.65rem;
+  }
+  .reader-header nav svg {
+    display: block;
+    width: 19px;
+    height: 19px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .reader-header nav a[aria-current] {
+    background: #e4efff;
+  }
 }

@@ -2,7 +2,8 @@ export type League = "NBA" | "Bリーグ";
 
 export type Headline = {
   id: string;
-  league: League;
+  league?: League;
+  external?: boolean;
   title: string;
   publisher: string;
   publishedAt: string;
@@ -14,6 +15,7 @@ export type Headline = {
 export type News = {
   items: Headline[];
   unavailable: string[];
+  unavailableIds?: string[];
   nextCursor?: string;
 };
 export type Article = {

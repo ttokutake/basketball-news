@@ -1,7 +1,5 @@
 import type { Headline, News } from "../src/news.ts";
 
-const pageSize = 20;
-
 function cursor(item: Headline) {
   return `${item.publishedAt}/${item.id}`;
 }
@@ -10,6 +8,7 @@ export function pageNews(
   items: Headline[],
   unavailable: string[],
   after?: string,
+  pageSize = 20,
 ): News {
   const urls = new Set<string>();
   const sorted = [...items]
