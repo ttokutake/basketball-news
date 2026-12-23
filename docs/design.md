@@ -1,4 +1,4 @@
-# バスケニュース 設計
+# RSS Feed Reader 設計
 
 利用者から見た動作は [仕様](spec.md) を参照してください。
 
@@ -26,7 +26,7 @@
 
 ## 保存形式
 
-購読先のURLと名前は localStorage の `basketball-news:subscriptions:v1` に保存します。未設定時は購読0件とし、フィードを取得しません。保存済みの一覧では自動追加と手動登録を区別できないため、登録内容を維持します。前回先頭のキーと従来のキャッシュ形式は維持し、購読変更後のキャッシュは購読URLの組み合わせごとに区別します。
+購読先のURLと名前は localStorage の `rss-feed-reader:subscriptions:v1` に保存します。前回の先頭記事は `rss-feed-reader:list-head` に保存します。それぞれ新しいキーがない場合のみ、同じブラウザ・同じオリジンの旧キー `basketball-news:subscriptions:v1` と `basketball-news:list-head` を読みます。以後の保存は新しいキーを使います。未設定時は購読0件とし、フィードを取得しません。全件削除後も旧購読は復活しません。購読変更後のキャッシュは購読URLの組み合わせごとに区別します。
 
 一覧はAPIのURLごと、本文は記事IDごとに `sessionStorage` に保存します。データには取得日時を付け、キーに保存形式のバージョンを含めます。同じキーの並行リクエストは共有します。ストレージへの書き込みに失敗しても取得したデータは表示できます。一部の配信元が失敗した一覧はキャッシュを書き換えません。
 
@@ -53,11 +53,11 @@ Cloudflare 上の一覧 API は見出しと配信元へのリンクなどを返�
 
 単体・結合テストは対象コードの近く、ブラウザE2Eは `e2e/` に置きます。単体・結合テストをまとめて実行するには `pnpm test`、カバレッジを確認するには `pnpm test:coverage` を使います。キャッシュとRSS正規化の文・分岐・関数・行が80%を下回るとCIが失敗します。
 
-ローカルのE2Eは `pnpm build` と `pnpm exec playwright install chromium` のあとに実行します。E2Eでは `127.0.0.1:4189` のプレビューに対するAPIリクエストにPlaywrightが固定データを返すため、外部フィードの更新や稼働状況に左右されません。ポートが使用中なら `BASKETBALL_TEST_PORT` を設定します。
+ローカルのE2Eは `pnpm build` と `pnpm exec playwright install chromium` のあとに実行します。E2Eでは `127.0.0.1:4189` のプレビューに対するAPIリクエストにPlaywrightが固定データを返すため、外部フィードの更新や稼働状況に左右されません。ポートが使用中なら `RSS_FEED_READER_TEST_PORT` を設定します。
 
 GitHub Actionsの `verify` は整形・lint、未使用ファイルの検出（`pnpm check:files`）、型チェック、単体・結合テストとカバレッジ、ビルド、Chromium E2Eをまとめます。PRではDependency Reviewも実行し、新たに追加・更新した依存の既知の脆弱性がHigh以上なら失敗します。CodeQLはTypeScript・JavaScriptとGitHub Actionsを解析します。依存はRenovateで更新し、通常の新規公開版にはpnpmでも3日の待機ルールを適用します。
 
-`main` へのPRには、必須チェック `verify` に加えて [CodeQL merge protection](https://github.com/ttokutake/basketball-news/rules/29561048) が適用されます。CodeQLの解析ジョブが成功しても、PRの変更で下記のしきい値に該当するアラートが検出されるとマージできません。解析中や結果が届いていない場合もマージは保留されます。
+`main` へのPRには、必須チェック `verify` に加えて [CodeQL merge protection](https://github.com/ttokutake/rss-feed-reader/rules/29561048) が適用されます。CodeQLの解析ジョブが成功しても、PRの変更で下記のしきい値に該当するアラートが検出されるとマージできません。解析中や結果が届いていない場合もマージは保留されます。
 
 設定を再現するには、リポジトリの **Settings → Rules → Rulesets** でブランチルールセットを作成し、対象を `main`、Enforcement status を **Active** にします。**Require code scanning results** で **CodeQL** を選び、**Security alerts** を **High or higher**、**Alerts** を **Errors** に設定して保存します。
 

@@ -4,12 +4,15 @@ import { type FeedResult, feedUrl, readFeed } from "./feed";
 import { NEWS_TTL, type News } from "./news";
 
 export type Subscription = { url: string; title: string };
-export const storageKey = "basketball-news:subscriptions:v1";
+export const storageKey = "rss-feed-reader:subscriptions:v1";
 export const maxFeeds = 20;
 
 export function subscriptions(): Subscription[] {
   try {
-    const raw = localStorage.getItem(storageKey);
+    // A saved empty array also takes priority over pre-rename subscriptions.
+    const raw =
+      localStorage.getItem(storageKey) ??
+      localStorage.getItem("basketball-news:subscriptions:v1");
     if (raw === null) return [];
     const data: unknown = JSON.parse(raw);
     if (

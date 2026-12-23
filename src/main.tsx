@@ -525,6 +525,10 @@ function NewsView({
   );
 }
 
+function historyArticle(): Headline | undefined {
+  return history.state?.rssFeedArticle ?? history.state?.basketballArticle;
+}
+
 function App() {
   const alignment = useInitialAlignment();
   const [feeds, setFeeds] = useState(subscriptions);
@@ -534,9 +538,11 @@ function App() {
   // undefined until the first complete, non-empty list in this document.
   const [previous, setPrevious] = useState<string | null>();
   function rememberHead(id: string) {
-    const key = "basketball-news:list-head";
+    const key = "rss-feed-reader:list-head";
     try {
-      const saved = localStorage.getItem(key);
+      const saved =
+        localStorage.getItem(key) ??
+        localStorage.getItem("basketball-news:list-head");
       localStorage.setItem(key, id);
       setPrevious(saved === id ? null : saved);
     } catch {
@@ -545,13 +551,11 @@ function App() {
   }
   const canTranslate = useTranslationAvailable();
   const [showOriginal, setShowOriginal] = useState(false);
-  const [article, setArticle] = useState<Headline | undefined>(
-    () => history.state?.basketballArticle,
-  );
+  const [article, setArticle] = useState(historyArticle);
 
   useEffect(() => {
     const restore = () => {
-      setArticle(history.state?.basketballArticle);
+      setArticle(historyArticle());
       setManage(location.hash === "#feeds");
     };
     window.addEventListener("popstate", restore);
@@ -570,7 +574,7 @@ function App() {
   function openArticle(item: Headline) {
     listPosition.current = window.scrollY;
     alignment?.stop();
-    history.pushState({ basketballArticle: item }, "");
+    history.pushState({ rssFeedArticle: item }, "");
     setArticle(item);
   }
 
