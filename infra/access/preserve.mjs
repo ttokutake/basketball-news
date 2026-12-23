@@ -78,7 +78,7 @@ export function policyPayload(policy, policyId) {
       policy.id === policyId &&
       (!own(policy, "uid") || policy.uid === policy.id) &&
       policy.reusable === true &&
-      policy.app_count === 1 &&
+      policy.app_count === 2 &&
       typeof policy.name === "string" &&
       /^\S.{0,254}$/.test(policy.name) &&
       policy.decision === "allow" &&
