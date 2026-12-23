@@ -19,7 +19,11 @@ const serveApi: Connect.NextHandleFunction = (request, response, next) => {
     response.end();
     return;
   }
-  void rssApi(url.pathname, url.searchParams.get("after") ?? undefined)
+  void rssApi(
+    url.pathname,
+    url.searchParams.get("after") ?? undefined,
+    url.searchParams.get("sources") ?? undefined,
+  )
     .then(async (result) => {
       response.statusCode = result.status;
       const contentType = result.headers.get("content-type");

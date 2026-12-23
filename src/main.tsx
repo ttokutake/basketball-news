@@ -1,12 +1,17 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
+import { sources } from "../server/sources";
 import { loadCached } from "./cache";
+import { FeedManager } from "./FeedManager";
 import {
   ARTICLE_TTL,
   type Article,
@@ -15,6 +20,11 @@ import {
   type News,
 } from "./news";
 import { decodeArticle } from "./rss-content";
+import {
+  createReader,
+  type Subscription,
+  subscriptions,
+} from "./subscriptions";
 import {
   LanguageControl,
   TranslatedText,
@@ -29,19 +39,22 @@ function useResource<T>(
   canCache?: (value: T) => boolean,
   decode?: (value: T) => T,
   refreshOnMount = false,
+  load?: (retry: boolean) => Promise<T>,
 ) {
   const [value, setValue] = useState<T>();
   const [status, setStatus] = useState<
     "loading" | "updating" | "ready" | "error" | "source-only"
   >("loading");
-  const [attempt, setAttempt] = useState(refreshOnMount ? 1 : 0);
+  const [attempt, setAttempt] = useState(0);
 
+  const refresh = useRef(refreshOnMount);
   useEffect(() => {
     let active = true;
     loadCached<T>(
       url,
       ttl,
       async () => {
+        if (load) return load(attempt > 0);
         const response = await fetch(url, { cache: "no-store" });
         if (response.status === 403) throw new Error("source-only");
         if (!response.ok) throw new Error("News request failed");
@@ -55,7 +68,7 @@ function useResource<T>(
         }
       },
       canCache,
-      attempt > 0,
+      refresh.current || attempt > 0,
     ).catch((error: unknown) => {
       if (active)
         setStatus(
@@ -67,7 +80,7 @@ function useResource<T>(
     return () => {
       active = false;
     };
-  }, [url, ttl, attempt, canCache, decode]);
+  }, [url, ttl, attempt, canCache, decode, load]);
 
   return {
     value,
@@ -114,9 +127,11 @@ function Metadata({ item }: { item: Headline }) {
   return (
     <p className="metadata">
       {item.publisher}{" "}
-      <time dateTime={item.publishedAt}>
-        {date.format(new Date(item.publishedAt))}
-      </time>
+      {item.publishedAt && (
+        <time dateTime={item.publishedAt}>
+          {date.format(new Date(item.publishedAt))}
+        </time>
+      )}
     </p>
   );
 }
@@ -322,6 +337,12 @@ function NextNewsPage({
   );
 }
 
+const ReaderContext = createContext<{
+  reader: ReturnType<typeof createReader>;
+  feeds: Subscription[];
+  onFailures: (failures: string[]) => void;
+} | null>(null);
+
 function NewsView({
   alignment,
   previous,
@@ -340,13 +361,40 @@ function NewsView({
   const url = after
     ? `/api/news?after=${encodeURIComponent(after)}`
     : "/api/news";
+  const context = useContext(ReaderContext);
+  const reader = context?.reader;
+  const onFailures = context?.onFailures;
+  const load = useMemo(
+    () => (reader ? (retry: boolean) => reader.load(after, retry) : undefined),
+    [reader, after],
+  );
   const news = useResource<News>(
-    url,
+    reader ? reader.key + url : url,
     NEWS_TTL,
     isComplete,
     undefined,
     !after && previous === undefined,
+    load,
   );
+  useEffect(() => {
+    if (after || !onFailures) return;
+    if (news.status === "error")
+      onFailures(context?.feeds.map((f) => f.url) ?? []);
+    else if (news.status === "ready" && news.value) {
+      const { unavailable, unavailableIds } = news.value;
+      onFailures(
+        reader
+          ? unavailable
+          : sources
+              .filter(
+                (s) =>
+                  unavailableIds?.includes(s.id) ??
+                  unavailable.includes(s.publisher),
+              )
+              .map((s) => s.feedUrl),
+      );
+    }
+  }, [after, onFailures, news.status, news.value, reader, context?.feeds]);
   const next = news.value?.nextCursor;
   const items = news.value?.items;
   const complete =
@@ -377,9 +425,15 @@ function NewsView({
   return (
     <>
       <RequestStatus {...news} />
-      {Boolean(news.value?.unavailable.length) && (
+      {(!after || !reader) && Boolean(news.value?.unavailable.length) && (
         <p role="status">
-          取得できなかった配信元 {news.value?.unavailable.join("、")}{" "}
+          取得できなかった配信元{" "}
+          {news.value?.unavailable
+            .map(
+              (name) =>
+                context?.feeds.find((f) => f.url === name)?.title ?? name,
+            )
+            .join("、")}{" "}
           <button type="button" onClick={news.retry}>
             再試行
           </button>
@@ -396,19 +450,29 @@ function NewsView({
             {item.id === boundary && (
               <div className="list-boundary">ここから前回の一覧</div>
             )}
-            <button type="button" onClick={() => open(item)}>
-              <HeadlineThumbnail
-                key={item.thumbnailUrl}
-                url={item.thumbnailUrl}
-              />
-
-              <span>
+            {item.external ? (
+              <a className="external" href={item.url} rel="noreferrer">
                 <TranslatedText
                   text={item.title}
                   enabled={translate && item.language === "en"}
                 />
-              </span>
-            </button>
+                <span aria-hidden="true"> ↗</span>
+              </a>
+            ) : (
+              <button type="button" onClick={() => open(item)}>
+                <HeadlineThumbnail
+                  key={item.thumbnailUrl}
+                  url={item.thumbnailUrl}
+                />
+
+                <span>
+                  <TranslatedText
+                    text={item.title}
+                    enabled={translate && item.language === "en"}
+                  />
+                </span>
+              </button>
+            )}
             <Metadata item={item} />
           </li>
         ))}
@@ -433,6 +497,10 @@ function NewsView({
 
 function App() {
   const alignment = useInitialAlignment();
+  const [feeds, setFeeds] = useState(subscriptions);
+  const [failed, setFailed] = useState<string[]>([]);
+  const [manage, setManage] = useState(() => location.hash === "#feeds");
+  const reader = useMemo(() => createReader(feeds), [feeds]);
   // undefined until the first complete, non-empty list in this document.
   const [previous, setPrevious] = useState<string | null>();
   function rememberHead(id: string) {
@@ -452,7 +520,10 @@ function App() {
   );
 
   useEffect(() => {
-    const restore = () => setArticle(history.state?.basketballArticle);
+    const restore = () => {
+      setArticle(history.state?.basketballArticle);
+      setManage(location.hash === "#feeds");
+    };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);
@@ -469,14 +540,54 @@ function App() {
         <ArticleView key={article.id} item={article} />
       ) : (
         <>
-          <LanguageControl original={showOriginal} onChange={setShowOriginal} />
-          <NewsView
-            onHead={rememberHead}
-            alignment={alignment}
-            previous={previous}
-            open={openArticle}
-            translate={canTranslate && !showOriginal}
-          />
+          <header className="reader-header">
+            <nav aria-label="メイン">
+              <a href="#news" aria-current={!manage ? "page" : undefined}>
+                記事一覧
+              </a>
+              <a href="#feeds" aria-current={manage ? "page" : undefined}>
+                フィード管理
+              </a>
+            </nav>
+            {!manage && (
+              <LanguageControl
+                original={showOriginal}
+                onChange={setShowOriginal}
+              />
+            )}
+          </header>
+          {manage ? (
+            <FeedManager
+              feeds={feeds}
+              failed={failed}
+              onChange={(next) => {
+                alignment?.stop();
+                setFeeds(next);
+                setPrevious(undefined);
+                setFailed((current) =>
+                  current.filter((url) => next.some((f) => f.url === url)),
+                );
+              }}
+            />
+          ) : feeds.length === 0 ? (
+            <p className="empty">
+              購読中のフィードはありません。
+              <a href="#feeds">フィード管理を開く</a>
+            </p>
+          ) : (
+            <ReaderContext.Provider
+              value={{ reader, feeds, onFailures: setFailed }}
+            >
+              <NewsView
+                key={reader?.key ?? "default"}
+                onHead={rememberHead}
+                alignment={alignment}
+                previous={previous}
+                open={openArticle}
+                translate={canTranslate && !showOriginal}
+              />
+            </ReaderContext.Provider>
+          )}
         </>
       )}
     </main>

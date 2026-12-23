@@ -52,7 +52,18 @@ test("serves hosted RSS headlines and their article content", async () => {
     );
     expect(list.status).toBe(200);
     expect(list.headers.get("cache-control")).toBe("private, no-store");
-    const { items } = await list.json();
+    const { items, unavailableIds } = await list.json();
+    expect(unavailableIds).toContain("basketballking-b-league");
+    expect(unavailableIds).not.toContain("basketballking-nba");
+    upstream.mockClear();
+    const selected = await worker.fetch(
+      new Request("https://app.example/api/news?sources=basketballking-nba"),
+    );
+    expect((await selected.json()).items).toEqual(items);
+    expect(upstream).toHaveBeenCalledExactlyOnceWith(
+      feedUrl,
+      expect.anything(),
+    );
     expect(items).toHaveLength(1);
     expect(items[0].url).toBe(articleUrl);
     const article = await worker.fetch(

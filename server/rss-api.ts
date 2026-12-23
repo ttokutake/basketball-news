@@ -81,7 +81,11 @@ async function fetchFeed(source: Source) {
   return xml;
 }
 
-async function news(configured: readonly Source[], after?: string) {
+async function news(
+  configured: readonly Source[],
+  after?: string,
+  selected = false,
+) {
   const results = await Promise.allSettled(
     configured.map(async (source) => {
       try {
@@ -100,21 +104,32 @@ async function news(configured: readonly Source[], after?: string) {
       }
     }),
   );
-  const unavailable = configured
-    .filter((_, index) => results[index].status === "rejected")
-    .map((source) => source.publisher);
+  const failed = configured.filter(
+    (_, index) => results[index].status === "rejected",
+  );
+  const unavailable = failed.map((source) => source.publisher);
   if (unavailable.length === configured.length)
     return Response.json({ unavailable }, { status: 502 });
   const items = results.flatMap((result) =>
     result.status === "fulfilled" ? result.value : [],
   );
-  return Response.json(pageNews(items, unavailable, after), privateResponse);
+  const data = pageNews(items, unavailable, after, selected ? 300 : 20);
+  if (failed.length) data.unavailableIds = failed.map((s) => s.id);
+  return Response.json(data, privateResponse);
 }
 
 const articlePath = "/api/articles/";
 
-export async function rssApi(path: string, after?: string) {
-  if (path === "/api/news") return news(sources, after);
+export async function rssApi(path: string, after?: string, selection?: string) {
+  if (path === "/api/news") {
+    if (selection === undefined) return news(sources, after);
+    if (selection.length > 256) return new Response(null, { status: 400 });
+    const ids = selection.split(",");
+    const chosen = sources.filter((s) => ids.includes(s.id));
+    if (chosen.length !== ids.length || after !== undefined)
+      return new Response(null, { status: 400 });
+    return news(chosen, undefined, true);
+  }
   if (!path.startsWith(articlePath)) return new Response(null, { status: 404 });
 
   let id: string;
