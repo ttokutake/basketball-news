@@ -11,7 +11,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-開発サーバーが表示するローカルURLを開きます。`pnpm dev` とビルド後の `pnpm preview` は公開RSSを読み込みます。CloudflareアカウントやAPIトークンは不要です。ローカルで追加できるのは、おすすめの5配信とブラウザから直接読める公開フィードです。任意のURLの中継はローカルでは無効です。
+開発サーバーが表示するローカルURLを開きます。`pnpm dev` とビルド後の `pnpm preview` は公開RSSを読み込みます。CloudflareアカウントやAPIトークンは不要です。「フィード管理」で公開RSS・AtomのURLを1行ずつまとめて登録できます。サーバーが取得するのはおすすめの5配信だけです。ほかのフィードはブラウザから直接読み取れるものに限ります。
 
 変更前に `pnpm check`（整形・lint、未使用ファイルの検出、型チェック）、`pnpm test`（単体・結合テスト）を実行できます。他の検査、Chromiumでの確認、CIの内訳は[設計](docs/design.md#検証と運用)を参照してください。
 

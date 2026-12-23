@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { feedUrl, maxUrlLength } from "./feed";
+import { BrowserNetworkError, feedUrl } from "./feed";
 import {
   basketball,
   maxFeeds,
@@ -45,35 +45,70 @@ export function FeedManager({
     event.preventDefault();
     if (busy) return;
     const form = event.currentTarget;
-    let url: string;
-    try {
-      url = feedUrl(value);
-      if (new URL(url).hostname === location.hostname) throw new Error("Self");
-    } catch {
-      setNotice(
-        "公開フィードのHTTPS URLを確認してください。認証情報や任意のクエリは使えません。",
-      );
+    if (value.length > 32768) {
+      setNotice("入力が長すぎます。分けて登録してください。");
       return;
     }
-    if (feeds.some((f) => f.url === url)) {
-      setNotice("このフィードは購読済みです。");
-      return;
-    }
-    if (feeds.length >= maxFeeds) {
-      setNotice("購読できるのは20件までです。");
-      return;
-    }
+    const lines = value.split(/\r?\n/).map((line) => line.trim());
+    const seen = new Set<string>();
+    const next = [...feeds];
+    const failed: string[] = [];
+    const results: string[] = [];
+    let attempted = 0;
     setBusy(true);
     setNotice("フィードを確認中…");
     try {
-      const item = await subscribe(url);
-      if (!form.isConnected) return;
-      if (save([...feeds, item], `${item.title} を追加しました。`))
-        setValue("");
-    } catch {
-      setNotice(
-        "読み込めませんでした。公開中のRSS・Atomで、記事があるか確認してください。",
-      );
+      for (const [index, input] of lines.entries()) {
+        if (!input || seen.has(input)) continue;
+        const row = `${index + 1}行目`;
+        function reject(reason: string) {
+          failed.push(input);
+          results.push(`${row}　${reason}`);
+        }
+        let url: string;
+        try {
+          url = feedUrl(input);
+          if (new URL(url).hostname === location.hostname)
+            throw new Error("Self");
+        } catch {
+          seen.add(input);
+          reject("公開フィードのHTTPS URLを確認してください。");
+          continue;
+        }
+        if (seen.has(url)) continue;
+        seen.add(url);
+        if (feeds.some((f) => f.url === url)) {
+          reject("このフィードは購読済みです。");
+          continue;
+        }
+        if (next.length >= maxFeeds || attempted >= maxFeeds) {
+          reject("購読・一度の取得は20件までです。");
+          continue;
+        }
+        attempted++;
+        try {
+          const item = await subscribe(url);
+          if (!form.isConnected) return;
+          next.push(item);
+          results.push(`${row}　${item.title} を登録しました。`);
+        } catch (error) {
+          if (!form.isConnected) return;
+          reject(
+            error instanceof BrowserNetworkError
+              ? "ブラウザから直接取得できません。接続と配信元の読み取り許可を確認してください。"
+              : "読み込めませんでした。記事のある公開RSS・Atomか確認してください。",
+          );
+        }
+      }
+      const count = next.length - feeds.length;
+      const summary =
+        results.length > 1
+          ? `登録 ${count}件・未登録 ${failed.length}件\n`
+          : "";
+      const message = summary + results.join("\n");
+      if (count && !save(next, message)) return;
+      if (!count) setNotice(message);
+      setValue(failed.join("\n"));
     } finally {
       setBusy(false);
     }
@@ -81,30 +116,28 @@ export function FeedManager({
   return (
     <section className="feeds" aria-label="フィード管理">
       <form onSubmit={add} noValidate>
-        <label htmlFor="feed-url">フィードを追加</label>
-        <div className="feed-input">
-          <input
-            id="feed-url"
-            type="url"
-            inputMode="url"
-            spellCheck={false}
-            autoCapitalize="none"
-            autoComplete="off"
-            placeholder="https://example.com/feed.xml"
-            maxLength={maxUrlLength}
-            value={value}
-            disabled={busy}
-            onChange={(event) => {
-              setValue(event.target.value);
-              setNotice("");
-            }}
-          />
-          <button type="submit" disabled={busy || !value.trim()}>
-            追加
-          </button>
-        </div>
+        <label htmlFor="feed-url">RSSフィードのURL</label>
+        <textarea
+          id="feed-url"
+          rows={3}
+          inputMode="url"
+          spellCheck={false}
+          autoCapitalize="none"
+          autoComplete="off"
+          placeholder="1行に1つのURL"
+          required
+          value={value}
+          disabled={busy}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setNotice("");
+          }}
+        />
+        <button type="submit" disabled={busy || !value.trim()}>
+          {busy ? "処理中…" : "登録"}
+        </button>
         <p>
-          公開RSS・AtomのURLをこのブラウザに保存します。直接読めない場合は中継するため、非公開URLは入力しないでください。
+          ブラウザで直接読める公開RSS・Atomに対応しています。購読先はこのブラウザに保存します。
         </p>
       </form>
       {notice && <p role="status">{notice}</p>}

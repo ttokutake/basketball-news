@@ -159,3 +159,102 @@ test("lists both leagues from the five active feeds only", async () => {
     upstream.mockRestore();
   }
 });
+
+test("never fetches an arbitrary URL, including with forged Access and same-origin headers", async () => {
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("unexpected"));
+  try {
+    for (const path of [
+      "/api/feed",
+      "/api/news?url=https://feeds.example.org",
+      "/api/news?sources=https://feeds.example.org",
+      "/api/news?sources=basket-count,basket-count",
+      "/api/news?sources=basket-count&sources=basket-count",
+      "/api/articles/basket-count:https%3A%2F%2F127.0.0.1%2F",
+      `/api/news?after=${"a".repeat(8192)}`,
+    ]) {
+      const r = new Request(`https://app.example${path}`);
+      expect((await worker.fetch(r)).status).toBeGreaterThanOrEqual(400);
+    }
+    for (const url of [
+      "https://feeds.example.org/feed",
+      "https://169.254.169.254/",
+      "https://[::1]/",
+      "https://metadata.google.internal/",
+    ]) {
+      const r = new Request("https://app.example/api/feed", {
+        headers: {
+          "Sec-Fetch-Site": "same-origin",
+          "X-Feed-URL": url,
+          "Cf-Access-Jwt-Assertion": "fixture",
+        },
+      });
+      expect((await worker.fetch(Object.assign(r, { cf: {} }))).status).toBe(
+        403,
+      );
+    }
+    expect(
+      (
+        await worker.fetch(
+          new Request("https://app.example/api/news", {
+            headers: { "Sec-Fetch-Site": "cross-site" },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("counts each fixed upstream, caps concurrency and rolls the minute budget forward after failures", async () => {
+  vi.resetModules();
+  const isolated = (await import("./worker")).default;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const upstream = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response(null, { status: 530 }));
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const request = () =>
+    isolated.fetch(
+      new Request("https://app.example/api/news", {
+        headers: {
+          Cookie: "dummy",
+          Authorization: "dummy",
+          "Cf-Access-Jwt-Assertion": "fixture",
+        },
+      }),
+    );
+  try {
+    const first = request();
+    expect((await request()).status).toBe(429);
+    expect((await first).status).toBe(502);
+    expect(upstream).toHaveBeenCalledTimes(5);
+    for (const [url, init] of upstream.mock.calls) {
+      expect(String(url)).toMatch(
+        /^https:\/\/(basketballking\.jp|basket-count\.com|www\.cbssports\.com)\//,
+      );
+      expect(init).toMatchObject({
+        method: "GET",
+        credentials: "omit",
+        redirect: "manual",
+        signal: expect.any(AbortSignal),
+      });
+      expect(Object.keys(init?.headers ?? {})).toEqual(["Accept"]);
+    }
+    for (let i = 0; i < 5; i++) expect((await request()).status).toBe(502);
+    const limited = await request();
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("Retry-After")).toBe("60");
+    expect(upstream).toHaveBeenCalledTimes(30);
+    vi.setSystemTime(Date.now() + 60_001);
+    expect((await request()).status).toBe(502);
+    expect(upstream).toHaveBeenCalledTimes(35);
+  } finally {
+    vi.useRealTimers();
+    upstream.mockRestore();
+    warn.mockRestore();
+  }
+});

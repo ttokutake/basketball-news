@@ -543,9 +543,17 @@ function App() {
           <header className="reader-header">
             <nav aria-label="メイン">
               <a href="#news" aria-current={!manage ? "page" : undefined}>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <path d="M7 9h10M7 13h10M7 17h6" />
+                </svg>
                 記事一覧
               </a>
               <a href="#feeds" aria-current={manage ? "page" : undefined}>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="5" cy="19" r="1.5" fill="currentColor" />
+                  <path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16" />
+                </svg>
                 フィード管理
               </a>
             </nav>

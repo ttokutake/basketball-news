@@ -1,5 +1,5 @@
 import { pageNews } from "./news-page.ts";
-import { parseFeed, type Source } from "./rss.ts";
+import { allowsArticle, parseFeed, type Source } from "./rss.ts";
 import { sources } from "./sources.ts";
 
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
@@ -8,6 +8,8 @@ class UpstreamError extends Error {}
 
 async function upstream(source: Source, accept: RegExp) {
   const response = await fetch(source.feedUrl, {
+    method: "GET",
+    credentials: "omit",
     headers: {
       Accept:
         "application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1",
@@ -16,7 +18,11 @@ async function upstream(source: Source, accept: RegExp) {
     signal: AbortSignal.timeout(8_000),
   });
   const contentType = response.headers.get("content-type") ?? "";
-  if (!response.ok || !accept.test(contentType)) {
+  if (
+    response.status !== 200 ||
+    response.redirected ||
+    !accept.test(contentType)
+  ) {
     const format = /html/i.test(contentType) ? "html" : "other";
     await response.body?.cancel();
     throw new UpstreamError(
@@ -141,6 +147,17 @@ export async function rssApi(path: string, after?: string, selection?: string) {
 
   const source = sources.find((source) => id.startsWith(`${source.id}:`));
   if (!source) return new Response(null, { status: 403 });
+  try {
+    const articleUrl = new URL(id.slice(source.id.length + 1));
+    if (
+      !allowsArticle(source, articleUrl) ||
+      articleUrl.hash ||
+      id !== `${source.id}:${articleUrl.href}`
+    )
+      return new Response(null, { status: 403 });
+  } catch {
+    return new Response(null, { status: 400 });
+  }
   try {
     let article:
       | {

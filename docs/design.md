@@ -17,11 +17,12 @@
 ## 追加フィードと中継の範囲
 
 - `src/FeedManager.tsx` が購読を編集し、`src/subscriptions.ts` が端末内の一覧を組み立てます。おすすめ5配信は従来のAPIを利用します。購読変更後は `/api/news?sources=…` に登録済みの配信IDだけを渡し、最大300件を他の見出しと合わせてURLで重複を除き、20件ずつ表示します。
-- 一般のフィードはブラウザから資格情報・参照元なしで直接GETします。同時取得は3件までです。通信やCORSで応答を取得できない場合だけ、同一オリジンの `GET /api/feed` に `X-Feed-URL` で送ります。HTTPエラーや解析失敗は中継で再試行しません。
+- 一般のフィードはブラウザから資格情報・参照元なしで直接GETします。同時取得は3件までです。登録時は1件ずつ確認し、通信やCORSで応答を取得できなくても入力URLをサーバーに送りません。
 - `src/feed.ts` でHTTPSの標準ポート、公開用ドメイン名、1024文字以内のURLに限定します。IPリテラル、ローカル用の名前、資格情報、リダイレクトを拒否します。クエリは `feed` または `format` で rss / rss2 / atom / xml を指定する場合だけ許可します。秘密を含むパスは判別できないので入力禁止です。
-- 8秒、展開後1 MiBまでのUTF-8のXML系レスポンスを対象に、DTDを拒否し、RSSのchannelまたはAtomのfeedから最大50件を読みます。中継は表示に必要な見出し、リンク、配信元、日時、言語と識別用の情報だけをJSONで返します。XMLや本文、画像、上流のエラー内容を返しません。見出しはテキストで描画します。
-- `server/feed-relay.ts` はAccessで全経路を保護したWorker専用です。中継先に利用者のヘッダーを転送しません。実行インスタンスごとに上流の同時取得4件、毎分30件までに抑えます。Cache-Control、Set-Cookie、Varyの指定がない結果だけ最大32件、10分間再利用します。
-- Accessヘッダーの有無は単独で認証を保証しません。[Workersのfetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) の接続先制限を利用しますが、アプリではDNS解決先を固定できず、ブラウザのネットワーク保護にも差があります。公開前に接続時の私設・メタデータ宛の拒否、DNSの変化、全体の負荷制限、配信元の利用条件を確認します。確認できない場合は中継を公開しません。
+- 8秒、展開後1 MiBまでのUTF-8のXML系レスポンスを対象に、DTDを拒否し、RSSのchannelまたはAtomのfeedから最大50件を読みます。見出し、リンク、配信元、日時、言語と識別用の情報だけを取り出します。見出しはテキストで描画します。
+- Workerの取得先は `server/sources.ts` の5配信に固定します。URLを指定するAPIはありません。記事IDは配信元に照合し、フィード本体にある記事だけを返します。利用者のヘッダーを転送せず、リダイレクトを追いません。リクエストURLの上限は8192文字、配信ごとに8秒・2 MiBまでです。
+- Workerの実行インスタンスごとに、同時6件・直近60秒間で30件までの上流取得に制限します。失敗も数え、超過時は429を返します。[Workersのfetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) は私設IP等に解決される接続を拒否します。ブラウザではDNSの解決先を固定できません。
+- インスタンス間の合算はできず、[Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) でも拠点ごとの概算です。公開前に[Freeの上限](https://developers.cloudflare.com/workers/platform/limits/)、配信元への負荷、本文・画像の利用条件を別途確認します。
 
 ## 保存形式
 

@@ -2,7 +2,7 @@ import { SaxesParser } from "saxes";
 import type { Headline } from "./news";
 
 export type FeedResult = { title: string; items: Headline[] };
-export const maxUrlLength = 1024;
+const maxUrlLength = 1024;
 const maxBytes = 1024 * 1024;
 
 // URL normalizes alternate IPv4 spellings before the DNS-name check.
@@ -171,26 +171,21 @@ export function parseSubscription(xml: string, source: string): FeedResult {
 
 export class BrowserNetworkError extends Error {}
 
-export async function readFeed(
-  input: string,
-  browser: boolean,
-  cachePublic?: (result: FeedResult) => void,
-): Promise<FeedResult> {
+export async function readFeed(input: string): Promise<FeedResult> {
   const url = feedUrl(input);
   const response = await fetch(url, {
     method: "GET",
     credentials: "omit",
     redirect: "manual",
-    ...(browser
-      ? ({ mode: "cors", referrerPolicy: "no-referrer" } as const)
-      : {}),
+    mode: "cors",
+    referrerPolicy: "no-referrer",
     headers: {
       Accept:
         "application/rss+xml, application/atom+xml, application/xml, text/xml",
     },
     signal: AbortSignal.timeout(8000),
   }).catch((error: unknown) => {
-    if (browser && error instanceof TypeError) throw new BrowserNetworkError();
+    if (error instanceof TypeError) throw new BrowserNetworkError();
     throw error;
   });
   const type = response.headers.get("content-type")?.split(";")[0].trim();
@@ -218,14 +213,7 @@ export async function readFeed(
       if (size > maxBytes) throw new Error("Too large");
       xml += decoder.decode(value, { stream: true });
     }
-    const result = parseSubscription(xml + decoder.decode(), url);
-    if (
-      !response.headers.has("cache-control") &&
-      !response.headers.has("set-cookie") &&
-      !response.headers.has("vary")
-    )
-      cachePublic?.(result);
-    return result;
+    return parseSubscription(xml + decoder.decode(), url);
   } finally {
     await reader.cancel();
   }

@@ -1,11 +1,6 @@
 import { pageNews } from "../server/news-page";
 import { sources } from "../server/sources";
-import {
-  BrowserNetworkError,
-  type FeedResult,
-  feedUrl,
-  readFeed,
-} from "./feed";
+import { type FeedResult, feedUrl, readFeed } from "./feed";
 import { NEWS_TTL, type News } from "./news";
 
 export type Subscription = { url: string; title: string };
@@ -52,25 +47,7 @@ async function loadFeed(url: string, refresh = false) {
   const saved = recent.get(url);
   if (!refresh && saved && Date.now() - saved.time < NEWS_TTL)
     return saved.result;
-  let result: FeedResult;
-  try {
-    result = await readFeed(url, true);
-  } catch (error) {
-    if (!(error instanceof BrowserNetworkError)) throw error;
-    // Browsers signal a CORS/network failure without exposing an HTTP status.
-    const response = await fetch("/api/feed", {
-      headers: { "X-Feed-URL": url },
-      redirect: "error",
-      cache: "no-store",
-      signal: AbortSignal.timeout(10000),
-    });
-    if (
-      !response.ok ||
-      !response.headers.get("content-type")?.startsWith("application/json")
-    )
-      throw new Error("Relay unavailable");
-    result = await response.json();
-  }
+  const result = await readFeed(url);
   if (recent.size >= maxFeeds)
     recent.delete(recent.keys().next().value as string);
   recent.set(url, { result, time: Date.now() });

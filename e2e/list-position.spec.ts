@@ -81,12 +81,15 @@ test("remembers the list head across scrolling and article navigation, then adva
 });
 
 async function expectBottom(page: Page) {
+  const nav = await page.getByRole("navigation").boundingBox();
+  if (!nav) throw new Error("No navigation");
   await expect
     .poll(() =>
       page
         .locator('[data-article="A"]')
-        .evaluate((el) =>
-          Math.abs(el.getBoundingClientRect().bottom - innerHeight),
+        .evaluate(
+          (el, bottom) => Math.abs(el.getBoundingClientRect().bottom - bottom),
+          nav.y,
         ),
     )
     .toBeLessThan(2);
@@ -108,7 +111,9 @@ test("starts at the previous head and scrolls up toward the newest article", asy
   await expectBoundary(page, "A");
   await expectBottom(page);
   await expect(page.getByText("見出し 11")).toBeInViewport();
-  await expect(page.getByText("見出し older")).not.toBeInViewport();
+  const older = await page.locator('[data-article="older"]').boundingBox();
+  const nav = await page.getByRole("navigation").boundingBox();
+  expect(older?.y).toBeGreaterThanOrEqual((nav?.y ?? 780) - 1);
   await page.mouse.wheel(0, -2500);
   await expect(page.getByText("見出し 0", { exact: true })).toBeInViewport();
   expect(await saved(page)).toBe("0");
