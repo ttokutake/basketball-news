@@ -204,10 +204,33 @@ footer {
   background: currentColor;
 }
 
+.empty {
+  margin: 12vh auto 0;
+  text-align: center;
+  line-height: 1.6;
+}
+.empty h2 {
+  font-size: 1.1rem;
+}
+.empty p {
+  color: #586270;
+  font-size: 0.925rem;
+  text-wrap: balance;
+}
+.empty a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 1rem;
+  border-radius: 0.6rem;
+  background: #254f91;
+  color: white;
+  text-decoration: none;
+}
+
 .reader-header,
 .reader-header nav,
 .feeds li,
-.recommended,
 .remove-actions {
   display: flex;
   align-items: center;
@@ -307,8 +330,7 @@ footer {
   padding: 0;
   margin: 0.4rem 0;
 }
-.feeds li,
-.recommended {
+.feeds li {
   padding: 0.95rem 0;
   justify-content: space-between;
   border-top: 1px solid #d9dbe0;
@@ -326,18 +348,12 @@ footer {
 .feeds .remove {
   color: #ac3027;
 }
-.recommended {
-  flex-wrap: wrap;
-}
 .feeds [role="status"] {
   white-space: pre-line;
   padding: 0.75rem;
   border-radius: 0.6rem;
   background: #e1ecff;
   color: #254f91;
-}
-.empty {
-  line-height: 1.8;
 }
 @media (max-width: 420px) {
   main {

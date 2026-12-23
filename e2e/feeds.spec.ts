@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { basketball, storageKey } from "../src/subscriptions";
+import { storageKey } from "../src/subscriptions";
+import { savedFeeds, withSavedFeeds } from "./subscriptions";
 
 const rss = "https://feeds.example.org/news.xml";
 const atom = "https://example.org/posts.atom";
@@ -13,6 +14,67 @@ test.beforeEach(async ({ page }) => {
     route.fulfill({ json: { items: [], unavailable: [] } }),
   );
 });
+test("starts empty, then loads only manually registered server feeds", async ({
+  page,
+}) => {
+  const queries: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/news") queries.push(url.search);
+  });
+  await page.goto("/");
+  const start = page.getByRole("link", { name: "フィード管理を開く" });
+  await expect(start).toBeInViewport();
+  await page.reload();
+  await start.tap();
+  await expect(page.locator(".feeds h2")).toContainText("0");
+  expect(queries).toEqual([]);
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), storageKey),
+  ).toBeNull();
+  await page
+    .getByLabel("RSSフィードのURL")
+    .fill(savedFeeds.map((f) => f.url).join("\n"));
+  await page.getByRole("button", { name: "登録", exact: true }).tap();
+  await expect(page.locator(".feeds li")).toHaveCount(5);
+  await page.reload();
+  await expect(page.locator(".feeds li")).toHaveCount(5);
+  const news = page.getByRole("link", { name: "記事一覧" });
+  await news.tap();
+  await expect.poll(() => queries).toEqual([""]);
+  await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
+  await page.locator(".feeds li button").first().tap();
+  await page.getByText("削除する").tap();
+  await page.reload();
+  await expect(page.locator(".feeds li")).toHaveCount(4);
+  await news.tap();
+  await expect
+    .poll(() => queries.at(-1))
+    .toBe(
+      "?sources=basketballking-nba,basket-count,basket-count-nba,cbs-sports-nba",
+    );
+});
+
+test("does not fall back to automatic subscriptions when storage is blocked", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new Error("blocked");
+      },
+    }),
+  );
+  await page.goto("/");
+  await page.getByRole("link", { name: "フィード管理を開く" }).tap();
+  await page.getByLabel("RSSフィードのURL").fill(savedFeeds[0].url);
+  await page.getByRole("button", { name: "登録", exact: true }).tap();
+  await expect(page.locator(".feeds").getByRole("status")).toContainText(
+    "保存できません",
+  );
+  await expect(page.locator(".feeds li")).toHaveCount(0);
+});
+
 test("manages subscriptions separately, preserves the previous head, deduplicates and deletes", async ({
   page,
 }) => {
@@ -39,18 +101,18 @@ test("manages subscriptions separately, preserves the previous head, deduplicate
   );
   await page.goto("/");
   await expect(page.getByRole("textbox")).toHaveCount(0);
-  await page.getByRole("link", { name: "フィード管理" }).tap();
-  await expect(page.locator(".feeds li")).toHaveCount(5);
+  await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
+  await expect(page.locator(".feeds li")).toHaveCount(0);
   const input = page.getByLabel("RSSフィードのURL");
   await input.fill(rss);
   await page.getByRole("button", { name: "登録", exact: true }).tap();
-  await expect(page.locator(".feeds li")).toHaveCount(6);
+  await expect(page.locator(".feeds li")).toHaveCount(1);
   await input.fill(`${rss}#dupe`);
   await page.getByRole("button", { name: "登録", exact: true }).tap();
   await expect(page.getByText("このフィードは購読済みです。")).toBeVisible();
   await input.fill(atom);
   await page.getByRole("button", { name: "登録", exact: true }).tap();
-  await expect(page.locator(".feeds li")).toHaveCount(7);
+  await expect(page.locator(".feeds li")).toHaveCount(2);
   await page.getByRole("link", { name: "記事一覧" }).tap();
   await expect(page.getByText("ここから前回の一覧")).toBeVisible();
   await page.locator(".headlines button").first().tap();
@@ -74,26 +136,23 @@ test("manages subscriptions separately, preserves the previous head, deduplicate
   await expect(
     page.getByText("今日のニュース", { exact: false }),
   ).toBeVisible();
-  await page.getByRole("link", { name: "フィード管理" }).click();
+  await page.getByRole("link", { name: "フィード管理", exact: true }).click();
   await page.getByRole("button", { name: "Tech Weekly を削除" }).click();
   await page.getByText("キャンセル").click();
   await page.getByRole("button", { name: "Tech Weekly を削除" }).click();
   await page.getByText("削除する").click();
   await page.reload();
-  await expect(page.locator(".feeds li")).toHaveCount(6);
+  await expect(page.locator(".feeds li")).toHaveCount(1);
   await page.getByRole("link", { name: "記事一覧" }).click();
   await expect(page.locator(".headlines button")).toHaveCount(1);
   await expect(page.getByText("今日のニュース", { exact: false })).toHaveCount(
     0,
   );
 });
-test("validates and reports failures, never forwards user URLs to the server and restores basketball subscriptions", async ({
+test("validates and reports failures, never forwards user URLs to the server and stays empty after the last deletion", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
-  await page.addInitScript((key) => {
-    if (localStorage.getItem(key) === null) localStorage.setItem(key, "[]");
-  }, storageKey);
   let failed = true;
   let relays = 0;
   await page.route(rss, (route) =>
@@ -150,15 +209,18 @@ test("validates and reports failures, never forwards user URLs to the server and
   failed = true;
   await page.reload();
   await expect(page.getByRole("button", { name: "再試行" })).toBeVisible();
-  await page.getByRole("link", { name: "フィード管理" }).tap();
+  await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
   await expect(page.getByText("取得できませんでした")).toBeVisible();
   expect(relays).toBe(0);
   await page.getByRole("button", { name: "Tech Weekly を削除" }).tap();
   await page.getByText("削除する").tap();
   await page.reload();
   await expect(page.locator(".feeds li")).toHaveCount(0);
-  await page.getByRole("button", { name: /未登録の/ }).tap();
-  await expect(page.locator(".feeds li")).toHaveCount(basketball.length);
+  await page.getByRole("link", { name: "記事一覧" }).tap();
+  await page.reload();
+  await expect(
+    page.getByRole("link", { name: "フィード管理を開く" }),
+  ).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     320,
   );
@@ -207,8 +269,8 @@ test("never relays an invalid document or saves a pending subscription after lea
   const finished = page.waitForResponse(rss);
   resume();
   await (await finished).finished();
-  await page.getByRole("link", { name: "フィード管理" }).tap();
-  await expect(page.locator(".feeds li")).toHaveCount(5);
+  await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
+  await expect(page.locator(".feeds li")).toHaveCount(0);
   expect(
     await page.evaluate((key) => localStorage.getItem(key), storageKey),
   ).toBe(null);
@@ -218,6 +280,7 @@ for (const width of [320, 390]) {
   test(`multiline registration keeps only failed inputs and bottom tabs clear of content at ${width}px`, async ({
     page,
   }) => {
+    await withSavedFeeds(page);
     await page.setViewportSize({ width, height: 700 });
     let requests = 0;
     for (const [url, body] of [
@@ -253,7 +316,7 @@ for (const width of [320, 390]) {
         rss,
         `${rss}#same`,
         "bad",
-        basketball[0].url,
+        savedFeeds[0].url,
         blocked,
         atom,
       ].join("\r\n"),
@@ -266,7 +329,7 @@ for (const width of [320, 390]) {
     await expect(result).toContainText("購読済み");
     await expect(result).toContainText("直接取得できません");
     await expect(input).toHaveValue(
-      ["bad", basketball[0].url, blocked].join("\n"),
+      ["bad", savedFeeds[0].url, blocked].join("\n"),
     );
     expect(requests).toBe(2);
     await expect(page.locator(".feeds li")).toHaveCount(7);
@@ -291,6 +354,7 @@ for (const width of [320, 390]) {
   test(`public feed thumbnails and in-app details keep scroll at ${width}px`, async ({
     page,
   }) => {
+    await withSavedFeeds(page);
     await page.setViewportSize({ width, height: 690 });
     const urls: string[] = [];
     const items = Array.from({ length: 20 }, (_, i) => ({

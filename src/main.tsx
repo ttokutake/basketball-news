@@ -600,7 +600,7 @@ function App() {
               フィード管理
             </a>
           </nav>
-          {!manage && (
+          {!manage && feeds.length > 0 && (
             <LanguageControl
               original={showOriginal}
               onChange={setShowOriginal}
@@ -621,10 +621,11 @@ function App() {
             }}
           />
         ) : feeds.length === 0 ? (
-          <p className="empty">
-            購読中のフィードはありません。
+          <section className="empty">
+            <h2>購読中のフィードはありません</h2>
+            <p>読みたいRSS・AtomのURLを追加すると、ここに記事が並びます。</p>
             <a href="#feeds">フィード管理を開く</a>
-          </p>
+          </section>
         ) : (
           <ReaderContext.Provider
             value={{ reader, feeds, onFailures: setFailed }}

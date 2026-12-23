@@ -4,17 +4,13 @@ import { type FeedResult, feedUrl, readFeed } from "./feed";
 import { NEWS_TTL, type News } from "./news";
 
 export type Subscription = { url: string; title: string };
-export const basketball = sources.map((s) => ({
-  url: s.feedUrl,
-  title: `${s.publisher} · ${s.league}`,
-}));
 export const storageKey = "basketball-news:subscriptions:v1";
 export const maxFeeds = 20;
 
 export function subscriptions(): Subscription[] {
   try {
     const raw = localStorage.getItem(storageKey);
-    if (raw === null) return basketball;
+    if (raw === null) return [];
     const data: unknown = JSON.parse(raw);
     if (
       Array.isArray(data) &&
@@ -29,16 +25,16 @@ export function subscriptions(): Subscription[] {
     )
       return data;
   } catch {
-    // A blocked store must not prevent reading existing headlines.
+    // Never infer subscriptions from missing or unreadable storage.
   }
-  return basketball;
+  return [];
 }
 
 const recent = new Map<string, { time: number; result: FeedResult }>();
 
 export async function subscribe(url: string) {
-  const known = basketball.find((s) => s.url === url);
-  if (known) return known;
+  const known = sources.find((s) => s.feedUrl === url);
+  if (known) return { url, title: `${known.publisher} · ${known.league}` };
   const { title } = await loadFeed(url, true);
   return { url, title };
 }
@@ -63,7 +59,7 @@ async function combined(feeds: Subscription[], retry: boolean): Promise<News> {
   );
   const items: News["items"] = [];
   const unavailable: string[] = [];
-  async function recommended() {
+  async function loadSources() {
     if (!selected.length) return;
     try {
       const ids = selected.map((s) => s.id).join(",");
@@ -92,7 +88,7 @@ async function combined(feeds: Subscription[], retry: boolean): Promise<News> {
       }
     }
   }
-  await Promise.all([recommended(), next(), next(), next()]);
+  await Promise.all([loadSources(), next(), next(), next()]);
   if (unavailable.length === feeds.length) throw new Error("Feeds unavailable");
   return { items, unavailable };
 }
@@ -101,8 +97,8 @@ export function createReader(feeds: Subscription[]) {
   // Preserve existing cache keys, cursors and article IDs for the original set.
   const urls = feeds.map((f) => f.url).sort();
   if (
-    feeds.length === basketball.length &&
-    basketball.every((s) => urls.includes(s.url))
+    feeds.length === sources.length &&
+    sources.every((s) => urls.includes(s.feedUrl))
   )
     return;
   let snapshot: Promise<News> | undefined;

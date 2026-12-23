@@ -1,6 +1,10 @@
 import { expect, type Page, test } from "@playwright/test";
+import { withSavedFeeds } from "./subscriptions";
 
 test.use({ viewport: { width: 390, height: 780 } });
+test.beforeEach(async ({ page }) => {
+  await withSavedFeeds(page);
+});
 const key = "basketball-news:list-head";
 const label = "ここから前回の一覧";
 function headline(id: string) {
@@ -252,15 +256,17 @@ test("does not substitute another article when the previous head is gone", async
   await expect(page.getByText(label)).toHaveCount(0);
 });
 
-test("shows headlines even when storage is blocked", async ({ page }) => {
+test("shows subscribed headlines even when saving the list head fails", async ({
+  page,
+}) => {
   await singleHeadline(page);
-  await page.addInitScript(() =>
-    Object.defineProperty(window, "localStorage", {
-      get() {
-        throw new Error("blocked");
-      },
-    }),
-  );
+  await page.addInitScript((head) => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, value) {
+      if (k === head) throw new Error("blocked");
+      original.call(this, k, value);
+    };
+  }, key);
   await page.goto("/");
   await expect(page.getByText("見出し new")).toBeVisible();
   await expect(page.getByText(label)).toHaveCount(0);

@@ -1,7 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { BrowserNetworkError, feedUrl } from "./feed";
 import {
-  basketball,
   maxFeeds,
   type Subscription,
   saveSubscriptions,
@@ -21,15 +20,8 @@ export function FeedManager({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [confirm, setConfirm] = useState<string>();
-  const missing = basketball.filter(
-    (item) => !feeds.some((f) => f.url === item.url),
-  );
 
   function save(next: Subscription[], message: string) {
-    if (next.length > maxFeeds) {
-      setNotice("購読できるのは20件までです。");
-      return false;
-    }
     try {
       saveSubscriptions(next);
     } catch {
@@ -194,23 +186,6 @@ export function FeedManager({
           </li>
         ))}
       </ul>
-      {missing.length > 0 && (
-        <section className="recommended">
-          <div>
-            <strong>おすすめ · バスケニュース</strong>
-            <small>NBA・Bリーグの5配信</small>
-          </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              save([...feeds, ...missing], "バスケニュースを追加しました。")
-            }
-          >
-            未登録の{missing.length}件を追加
-          </button>
-        </section>
-      )}
     </section>
   );
 }
