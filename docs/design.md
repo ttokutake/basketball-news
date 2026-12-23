@@ -10,7 +10,7 @@
 | `src/cache.ts`、`src/rss-content.ts`     | キャッシュを取得・更新する。RSSのHTMLは画面に挿入せず、本文を段落のテキストに変換する                           |
 | `server/rss.ts`、`server/news-page.ts`   | RSSを正規化し、配信元・日時・記事URLを確認する。URLの重複を除いて並べ、公開日時と記事IDを使ったカーソルで区切る |
 | `server/rss-api.ts`、`server/sources.ts` | ローカルとCloudflare Accessで保護したホスト版の実RSSから一覧と記事の本文・画像を返す                            |
-| `server/demo.ts`、`server/worker.ts`     | 固定データを返し、Workerでは実RSSのAPIを呼び出す                                                                |
+| `server/worker.ts`                       | WorkerからRSSのAPIを呼び出す                                                                                    |
 
 画面は同じオリジンの `GET /api/news`、`GET /api/news?after=…`、`GET /api/articles/:id` を使います。次ページは現在の末尾より古い項目を返します。同時刻の記事は記事IDで順序を決めます。
 
@@ -27,7 +27,7 @@
 | NBA     | バスケットボールキング、バスケット・カウント、CBS Sports |
 | Bリーグ | バスケットボールキング、バスケット・カウント             |
 
-開発サーバーはループバックで起動し、実RSSのAPIもループバックからのリクエストに限定します。`pnpm dev:demo` では、公開RSSを取得せずに開発サーバーで固定データを使います。ローカルの記事画面はフィードの本文または抜粋を使います。記事ページへのアクセスが必要な場合は利用者が原文リンクを開きます。
+開発とプレビューのサーバーはループバックで起動し、RSSのAPIもループバックからのリクエストに限定します。ローカルの記事画面はフィードの本文または抜粋を使います。記事ページへのアクセスが必要な場合は利用者が原文リンクを開きます。
 
 Cloudflare上でも同じRSSから見出し・本文または抜粋・画像を取得します。プレビューURLは無効です。画面とAPIは本人のみを許可するCloudflare Accessで保護し、一覧と本文のHTTPレスポンスには private, no-store を指定します。
 
@@ -41,9 +41,9 @@ Cloudflare AccessのWorker単位の「All traffic」で画面とAPIを一括保�
 | 結合 | `pnpm test:integration` | ローカル実RSSとWorkerのAPI                                         |
 | E2E  | `pnpm test:e2e`         | スマホ幅320pxでの記事表示、追加取得、画像の遅延取得と代替画像      |
 
-単体・結合テストは対象コードの近く、ブラウザE2Eは `e2e/` に置きます。単体・結合テストをまとめて実行するには `pnpm test`、カバレッジを確認するには `pnpm test:coverage` を使います。キャッシュ、RSS正規化、デモAPIの文・分岐・関数・行が80%を下回るとCIが失敗します。
+単体・結合テストは対象コードの近く、ブラウザE2Eは `e2e/` に置きます。単体・結合テストをまとめて実行するには `pnpm test`、カバレッジを確認するには `pnpm test:coverage` を使います。キャッシュとRSS正規化の文・分岐・関数・行が80%を下回るとCIが失敗します。
 
-ローカルのE2Eは `pnpm build` と `pnpm exec playwright install chromium` のあとに実行します。E2Eのプレビューは `127.0.0.1:4189` で固定データを使うため、外部フィードの更新や稼働状況に左右されません。ポートが使用中なら `BASKETBALL_TEST_PORT` を設定します。
+ローカルのE2Eは `pnpm build` と `pnpm exec playwright install chromium` のあとに実行します。E2Eでは `127.0.0.1:4189` のプレビューに対するAPIリクエストにPlaywrightが固定データを返すため、外部フィードの更新や稼働状況に左右されません。ポートが使用中なら `BASKETBALL_TEST_PORT` を設定します。
 
 Cloudflareの実設定を読み取らずに管理用コードを確認するには、`node --test infra/workers-builds/check-workers-builds.test.mjs` と `node --test infra/access/audit.test.mjs` を実行します。どちらもモック応答を使うため、トークンは不要です。
 

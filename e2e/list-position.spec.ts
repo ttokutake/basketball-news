@@ -231,16 +231,24 @@ test("keeps the last complete head through failures, empty lists and partial res
   expect(await saved(page)).toBe("X");
 });
 
+async function singleHeadline(page: Page) {
+  await page.route("**/api/news", (route) =>
+    route.fulfill({ json: { items: [headline("new")], unavailable: [] } }),
+  );
+}
+
 test("does not substitute another article when the previous head is gone", async ({
   page,
 }) => {
+  await singleHeadline(page);
   await page.addInitScript((k) => localStorage.setItem(k, "gone"), key);
   await page.goto("/");
-  await expect.poll(() => saved(page)).toBe("demo-nba");
+  await expect.poll(() => saved(page)).toBe("new");
   await expect(page.getByText(label)).toHaveCount(0);
 });
 
 test("shows headlines even when storage is blocked", async ({ page }) => {
+  await singleHeadline(page);
   await page.addInitScript(() =>
     Object.defineProperty(window, "localStorage", {
       get() {
@@ -249,6 +257,6 @@ test("shows headlines even when storage is blocked", async ({ page }) => {
     }),
   );
   await page.goto("/");
-  await expect(page.getByText("若手ガードが終盤に連続得点")).toBeVisible();
+  await expect(page.getByText("見出し new")).toBeVisible();
   await expect(page.getByText(label)).toHaveCount(0);
 });

@@ -1,16 +1,11 @@
 import { expect, test, vi } from "vitest";
 import worker from "./worker";
 
-test("serves demo API without reaching upstream and rejects unsupported methods", async () => {
+test("rejects unsupported methods without reaching upstream", async () => {
   const upstream = vi.spyOn(globalThis, "fetch");
   try {
     const url = "https://app.example/api/news";
-    const env = { DEMO_MODE: "true" };
-    const response = await worker.fetch(new Request(url), env);
-    expect(response.status).toBe(200);
-    expect((await response.json()).items).toHaveLength(2);
-
-    const write = await worker.fetch(new Request(url, { method: "POST" }), env);
+    const write = await worker.fetch(new Request(url, { method: "POST" }));
     expect(write.status).toBe(405);
     expect(write.headers.get("allow")).toBe("GET");
     expect(upstream).not.toHaveBeenCalled();
@@ -26,7 +21,7 @@ test("rejects article IDs from an unknown source", async () => {
   const request = new Request(`https://app.example/api/articles/${encodedId}`);
   const upstream = vi.spyOn(globalThis, "fetch");
   try {
-    expect((await worker.fetch(request, {})).status).toBe(403);
+    expect((await worker.fetch(request)).status).toBe(403);
     expect(upstream).not.toHaveBeenCalled();
   } finally {
     upstream.mockRestore();
@@ -48,10 +43,8 @@ test("serves hosted RSS headlines and their article content", async () => {
         : new Response(null, { status: 503 }),
     );
   try {
-    const env = { DEMO_MODE: "false" };
     const list = await worker.fetch(
       new Request("https://app.example/api/news"),
-      env,
     );
     expect(upstream).toHaveBeenCalledTimes(5);
     expect(upstream.mock.calls.map(([url]) => String(url))).not.toContain(
@@ -66,7 +59,6 @@ test("serves hosted RSS headlines and their article content", async () => {
       new Request(
         `https://app.example/api/articles/${encodeURIComponent(items[0].id)}`,
       ),
-      env,
     );
     expect(await article.json()).toEqual({ rssContent: "<p>RSS article</p>" });
     expect(upstream.mock.calls.some(([url]) => url === articleUrl)).toBe(false);
@@ -90,7 +82,6 @@ test("does not follow feed redirects in the Worker", async () => {
   try {
     const reply = await worker.fetch(
       new Request("https://app.example/api/news"),
-      {},
     );
     expect(reply.status).toBe(502);
     expect(upstream).toHaveBeenCalled();
@@ -143,7 +134,6 @@ test("lists both leagues from the five active feeds only", async () => {
   try {
     const response = await worker.fetch(
       new Request("https://app.example/api/news"),
-      { DEMO_MODE: "false" },
     );
     expect(response.status).toBe(200);
     const { items, unavailable } = await response.json();
