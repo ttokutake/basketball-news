@@ -13,10 +13,8 @@
     },
     "traces": { "enabled": false }
   },
-  "vars": { "DEMO_MODE": "false" },
   "previews": {
-    "observability": { "enabled": false, "traces": { "enabled": false } },
-    "vars": { "DEMO_MODE": "true" }
+    "observability": { "enabled": false, "traces": { "enabled": false } }
   },
   "assets": {
     "directory": "./dist/",

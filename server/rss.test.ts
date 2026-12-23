@@ -1,5 +1,4 @@
 import { expect, test } from "vitest";
-import { demo } from "./demo";
 import { allowsArticle, parseFeed, type Source } from "./rss";
 import { sources } from "./sources";
 
@@ -74,20 +73,6 @@ test.each(["共同通信", "Kyodo News"])(
     expect(authors).toEqual([undefined, credit, credit]);
   },
 );
-
-test("serves both leagues and only known demo articles", async () => {
-  const get = (path: string) => demo(new Request(`https://example.com${path}`));
-  expect(
-    (await get("/api/news").json()).items.map(
-      (item: { league: string }) => item.league,
-    ),
-  ).toEqual(["NBA", "Bリーグ"]);
-  expect((await get("/api/articles/demo-nba").json()).paragraphs).toHaveLength(
-    2,
-  );
-  expect(get("/api/articles/toString").status).toBe(404);
-  expect(get("/other").status).toBe(404);
-});
 
 test("prefers an allowed RSS thumbnail and falls back to an image enclosure", () => {
   const config = { ...source, imageOrigins: ["https://example.com"] };

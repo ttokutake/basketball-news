@@ -1,5 +1,43 @@
 import { expect, test } from "@playwright/test";
-import { ARTICLE_TTL } from "../src/news";
+import { ARTICLE_TTL, type Headline } from "../src/news";
+
+const fixtures: Headline[] = [
+  {
+    id: "demo-nba",
+    league: "NBA",
+    thumbnailUrl: "/images/demo-basketball.png",
+    title: "若手ガードが終盤に連続得点",
+    publisher: "NBAサンプル",
+    publishedAt: "2026-12-09T02:00:00Z",
+    url: "https://example.com/nba",
+  },
+  {
+    id: "demo-b",
+    league: "Bリーグ",
+    thumbnailUrl: "/images/demo-basketball.png",
+    title: "ホームチームが延長戦を制す",
+    publisher: "Bリーグサンプル",
+    publishedAt: "2026-12-09T01:00:00Z",
+    url: "https://example.com/b-league",
+  },
+];
+
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/news", (route) =>
+    route.fulfill({ json: { items: fixtures, unavailable: [] } }),
+  );
+  await page.route("**/api/articles/demo-nba", (route) =>
+    route.fulfill({
+      json: {
+        rssContent: "<p>チームは残り時間を守り切った。</p>",
+        image: {
+          url: "/images/demo-basketball.png",
+          alt: "屋内コートでゴールに向かうバスケットボールのイメージ",
+        },
+      },
+    }),
+  );
+});
 
 test("opens and refreshes an in-app article at mobile width", async ({
   page,
@@ -8,7 +46,7 @@ test("opens and refreshes an in-app article at mobile width", async ({
   let articleRequests = 0;
   await page.route("**/api/articles/demo-nba", async (route) => {
     articleRequests++;
-    await route.continue();
+    await route.fallback();
   });
   await page.goto("/");
   const nba = page.getByRole("button", { name: "若手ガードが終盤に連続得点" });
