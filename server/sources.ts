@@ -1,6 +1,6 @@
 import type { Source } from "./rss";
 
-// Personal RSS reader feeds for loopback and the Access-protected Worker.
+// Fixed feed sources for local development and the Worker.
 export const sources: readonly Source[] = [
   {
     id: "basketballking-b-league",
