@@ -55,6 +55,30 @@ test("starts empty, then loads only manually registered server feeds", async ({
     );
 });
 
+test("keeps old subscriptions until edited and respects an empty new list", async ({
+  page,
+}) => {
+  const legacyKey = "basketball-news:subscriptions:v1";
+  const previous = JSON.stringify([{ url: rss, title: "Tech Weekly" }]);
+  await page.addInitScript(
+    ({ key, value }) => localStorage.setItem(key, value),
+    { key: legacyKey, value: previous },
+  );
+  await page.goto("/#feeds");
+  await expect(page).toHaveTitle("RSS Feed Reader");
+  await expect(page.locator(".feeds li")).toContainText("Tech Weekly");
+  await page.getByRole("button", { name: "Tech Weekly を削除" }).tap();
+  await page.getByText("削除する").tap();
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), storageKey),
+  ).toBe("[]");
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), legacyKey),
+  ).toBe(previous);
+  await page.reload();
+  await expect(page.locator(".feeds h2")).toContainText("0");
+});
+
 test("does not fall back to automatic subscriptions when storage is blocked", async ({
   page,
 }) => {
@@ -79,11 +103,10 @@ test("manages subscriptions separately, preserves the previous head, deduplicate
   page,
 }) => {
   await page.addInitScript(() => {
-    if (!localStorage.getItem("basketball-news:list-head"))
-      localStorage.setItem(
-        "basketball-news:list-head",
-        "feed:https://example.org/story",
-      );
+    localStorage.setItem(
+      "basketball-news:list-head",
+      "feed:https://example.org/story",
+    );
   });
   await page.route(rss, (route) =>
     route.fulfill({
@@ -115,6 +138,11 @@ test("manages subscriptions separately, preserves the previous head, deduplicate
   await expect(page.locator(".feeds li")).toHaveCount(2);
   await page.getByRole("link", { name: "記事一覧" }).tap();
   await expect(page.getByText("ここから前回の一覧")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => localStorage.getItem("rss-feed-reader:list-head")),
+    )
+    .toBe("feed:https://example.org/read");
   await page.locator(".headlines button").first().tap();
   await expect(page.getByText("本文は配信元でご覧ください。")).toBeVisible();
   await expect(

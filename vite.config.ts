@@ -34,7 +34,7 @@ const serveApi: Connect.NextHandleFunction = (request, response, next) => {
 };
 
 const newsApi: Plugin = {
-  name: "basketball-news-api",
+  name: "rss-feed-reader-api",
   configureServer(server) {
     server.middlewares.use(serveApi);
   },

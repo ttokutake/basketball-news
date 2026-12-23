@@ -5,7 +5,7 @@ test.use({ viewport: { width: 390, height: 780 } });
 test.beforeEach(async ({ page }) => {
   await withSavedFeeds(page);
 });
-const key = "basketball-news:list-head";
+const key = "rss-feed-reader:list-head";
 const label = "ここから前回の一覧";
 function headline(id: string) {
   return {
@@ -33,7 +33,7 @@ test("remembers the list head across scrolling and article navigation, then adva
   page,
 }) => {
   await page.addInitScript(() =>
-    localStorage.setItem("basketball-news:list-position", "14"),
+    localStorage.setItem("rss-feed-reader:list-position", "14"),
   );
   const ids = ["A", ...Array.from({ length: 18 }, (_, i) => String(i))];
   await page.route("**/api/news", (route) =>
