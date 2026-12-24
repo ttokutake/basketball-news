@@ -7,6 +7,8 @@ import {
   subscribe,
 } from "./subscriptions";
 
+const names = new Intl.Collator("ja", { numeric: true, sensitivity: "accent" });
+
 export function FeedManager({
   feeds,
   failed,
@@ -105,6 +107,7 @@ export function FeedManager({
       setBusy(false);
     }
   }
+  const sorted = [...feeds].sort((a, b) => names.compare(a.title, b.title));
   return (
     <section className="feeds" aria-label="フィード管理">
       <form onSubmit={add} noValidate>
@@ -138,7 +141,7 @@ export function FeedManager({
       </h2>
       {!feeds.length && <p>購読中のフィードはありません。</p>}
       <ul>
-        {feeds.map((feed) => (
+        {sorted.map((feed) => (
           <li key={feed.url}>
             <div>
               <strong>{feed.title}</strong>

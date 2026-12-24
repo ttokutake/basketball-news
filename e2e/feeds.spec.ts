@@ -1,7 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { sources } from "../server/sources";
 import { storageKey } from "../src/subscriptions";
-import { ordered, savedFeeds, withSavedFeeds } from "./subscriptions";
+import {
+  ordered,
+  savedFeeds,
+  thumbnail,
+  withSavedFeeds,
+} from "./subscriptions";
 
 const rss = "https://feeds.example.org/news.xml";
 const atom = "https://example.org/posts.atom";
@@ -67,8 +72,7 @@ test("starts empty, then loads only manually registered server feeds", async ({
   expect(attempts).toHaveLength(8);
   await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
   await page
-    .getByRole("button", { name: /を削除$/ })
-    .first()
+    .getByRole("button", { name: `${savedFeeds[0].title} を削除` })
     .tap();
   await page.getByText("削除する").tap();
   await page.reload();
@@ -360,6 +364,7 @@ for (const width of [320, 390]) {
     const nav = page.getByRole("navigation");
     const submit = page.getByRole("button", { name: "登録", exact: true });
     await expect(input).toHaveAttribute("rows", "3");
+    await expect(nav.locator("svg")).toHaveCount(0);
     const box = await nav.boundingBox();
     if (!box) throw new Error("Missing tabs");
     expect(box.y + box.height).toBe(700);
@@ -402,6 +407,11 @@ for (const width of [320, 390]) {
     await expect(page.locator(".feeds li")).toHaveCount(6);
     await nav.getByText("記事一覧").tap();
     await expect(page.locator(".headlines button")).toHaveCount(2);
+    await nav.getByText("フィード管理").tap();
+    await expect(nav.getByText("フィード管理")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     await page.setViewportSize({ width: 1024, height: 768 });
     expect((await nav.boundingBox())?.y).toBeLessThan(60);
   });
@@ -436,10 +446,7 @@ for (const width of [320, 390]) {
       if (r.headers().referer || r.resourceType() !== "image")
         urls.push("unexpected");
       if (r.url().endsWith("/2")) return route.abort();
-      return route.fulfill({
-        path: "e2e/thumbnail.png",
-        contentType: "image/png",
-      });
+      return route.fulfill(thumbnail);
     });
     await page.goto("/");
     const buttons = page.locator(".headlines button");
@@ -448,9 +455,27 @@ for (const width of [320, 390]) {
       "loading",
       "lazy",
     );
-    await expect(buttons.nth(1).locator(".headline-thumbnail")).toHaveCount(0);
     await expect.poll(() => urls.includes("/img/2")).toBe(true);
-    await expect(buttons.nth(2).locator(".headline-thumbnail")).toHaveCount(0);
+    for (const i of [1, 2]) {
+      const button = buttons.nth(i);
+      const slot = button.locator(".headline-thumbnail.no-image");
+      await expect(slot).toBeVisible();
+      await expect(button).toHaveAccessibleName(`Story ${i}`);
+      await expect(slot).toHaveCSS("aspect-ratio", "4 / 3");
+      await button.tap();
+      const fallback = page.locator("article .article-image.no-image");
+      await expect(fallback).toBeVisible();
+      await expect(fallback).toHaveAttribute("aria-hidden", "true");
+      await expect(fallback).toHaveCSS("aspect-ratio", "16 / 9");
+      expect(
+        await fallback.evaluate(
+          (el) => getComputedStyle(el, "::before").content,
+        ),
+      ).toBe('"No image"');
+      expect((await fallback.boundingBox())?.width).toBeLessThanOrEqual(256);
+      await page.goBack();
+      await expect(button).toBeVisible();
+    }
     expect(urls).not.toContain("/img/19");
     const late = buttons.nth(16);
     await late.scrollIntoViewIfNeeded();
@@ -555,7 +580,7 @@ for (const prefix of ["basketball-news", "rss-feed-reader"]) {
     expect(queries.sort()).toEqual(savedFeeds.map((f) => f.url).sort());
     await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
     await expect(page.locator(".feeds li strong")).toHaveText(
-      feeds.map((f) => f.title),
+      [4, 2, 3, 0, 1].map((i) => feeds[i].title),
     );
     await page.getByLabel("RSSフィードのURL").fill(cbs);
     await page.getByRole("button", { name: "登録", exact: true }).tap();
@@ -706,4 +731,40 @@ test("the local relay also blocks cross-origin preflight, arbitrary URLs and GET
   expect(blocked.headers()["access-control-allow-origin"]).toBeUndefined();
   expect(blocked.headers()["cross-origin-resource-policy"]).toBe("same-origin");
   expect(await blocked.text()).toBe("");
+});
+
+test("sorts subscription names naturally without reordering storage or confusing duplicate names", async ({
+  page,
+}) => {
+  const feeds = ["東京", "Feed 10", "あさ", "Feed 2", "あさ"].map(
+    (title, i) => ({ title, url: `https://feeds.example.org/rss/${i}` }),
+  );
+  for (const { title, url } of feeds)
+    await page.route(url, (route) =>
+      route.fulfill({
+        ...cbsResponse,
+        body: first.replace("Tech Weekly", title),
+      }),
+    );
+  await page.goto("/#feeds");
+  await page
+    .getByLabel("RSSフィードのURL")
+    .fill(feeds.map((f) => f.url).join("\n"));
+  await page.getByRole("button", { name: "登録", exact: true }).tap();
+  const urls = page.locator(".feeds li small:first-of-type");
+  const stored = () =>
+    page.evaluate(
+      (key) => JSON.parse(localStorage.getItem(key) ?? "[]"),
+      storageKey,
+    );
+  const ordered = [3, 1, 2, 4, 0].map((i) => feeds[i].url);
+  await expect(urls).toHaveText(ordered);
+  expect(await stored()).toEqual(feeds);
+  await page.reload();
+  await expect(urls).toHaveText(ordered);
+  await page.getByRole("button", { name: "あさ を削除" }).last().tap();
+  await page.getByText("削除する").tap();
+  await page.reload();
+  await expect(urls).toHaveText(ordered.filter((url) => url !== feeds[4].url));
+  expect(await stored()).toEqual(feeds.slice(0, 4));
 });

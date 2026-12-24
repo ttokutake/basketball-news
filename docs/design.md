@@ -15,7 +15,8 @@
 - `server/worker.ts` は `POST /api/feed` だけを受け取り、Originの完全一致、`Sec-Fetch-Site: same-origin`、`X-RSS-Relay: 1`、`application/json` と、feed だけを持つ2 KiB以内のJSONを要求します。OPTIONSを拒否し、CORS許可ヘッダーを返しません。応答は `private, no-store`、同一オリジン限定のCORP、nosniff、サンドボックスCSPを付けます。
 - これらのヘッダーはブラウザ以外では偽装できます。サーバーでも宛先と応答を検証し、入力された公開フィード1件にだけGETします。利用者のヘッダーを転送せず、リダイレクトは追いません。応答は整形済みのJSONまたは本文なしのエラーです。購読先をリクエストURLやアプリログに記録しません。
 - [Workersのfetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) が接続時に私設IPやループバック、リンクローカル宛などを拒否します。`global_fetch_strictly_public` で同一ゾーンの公開ルートを通します。ブラウザの直接取得ではDNSの解決先は固定できません。ローカルではループバックからのみ受け、`server/local-upstream.ts` がIPv4の全回答を検査し、検査済みのアドレスにHTTPS接続を固定します。
-- Workerの実行インスタンスごとに同時6件、直近60秒で上流取得30件までとし、失敗も数えます。超過時は429です。全拠点共通の割当ではありません。[Freeの上限](https://developers.cloudflare.com/workers/platform/limits/)も適用されます。プレビューURLとWorkerのログ保存は無効です。
+- [Workersのレート制限](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)は各拠点で毎分、同一IPで60件、全体で120件を目安に上流取得前に判定します。20件の登録・再読み込み・再試行を想定しています。共有IPでは枠を共有し、上流の失敗も数えます。拠点ごとの概算で、全世界の厳密な上限ではありません。本番とプレビューのカウンターは別です。
+- 同時に処理するのは実行インスタンスごとに6件までです。超過時は429を返し、IPや制限機能が利用できない場合も中継しません。ローカルはプロセスごとに直近60秒で60件までです。[Freeの上限](https://developers.cloudflare.com/workers/platform/limits/)も適用されます。プレビューURLとWorkerのログ保存は無効です。
 
 ## 保存形式
 
@@ -31,7 +32,7 @@
 | ---- | ----------------------- | ------------------------------------------------------------------ |
 | 単体 | `pnpm test:unit`        | RSS正規化、画像URL、記事の並び順とページ境界、セッションキャッシュ |
 | 結合 | `pnpm test:integration` | フィード検証とWorkerのAPI                                          |
-| E2E  | `pnpm test:e2e`         | スマホ幅320pxでの記事表示、ページ送り、画像の遅延取得と非表示      |
+| E2E  | `pnpm test:e2e`         | スマホ幅320pxでの記事表示、ページ送り、画像の遅延取得と代替表示    |
 
 単体・結合テストは対象コードの近く、ブラウザE2Eは `e2e/` に置きます。単体・結合テストをまとめて実行するには `pnpm test`、カバレッジを確認するには `pnpm test:coverage` を使います。キャッシュとRSS正規化の文・分岐・関数・行が80%を下回るとCIが失敗します。
 

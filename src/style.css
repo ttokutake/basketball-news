@@ -173,6 +173,23 @@ footer {
   border-radius: 0.3rem;
 }
 
+.no-image {
+  display: grid;
+  place-items: center;
+  background: #f1f3f5;
+  color: #636d79;
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+.no-image::before {
+  content: "No image";
+}
+.article-image.no-image {
+  max-width: 16rem;
+  margin-inline: auto;
+  font-size: 0.875rem;
+}
+
 .headline-thumbnail img {
   display: block;
   width: 100%;
@@ -370,9 +387,6 @@ footer {
   }
 }
 
-.reader-header nav svg {
-  display: none;
-}
 @media (max-width: 680px) {
   :root {
     --nav-height: calc(57px + max(6px, env(safe-area-inset-bottom)));
@@ -406,25 +420,12 @@ footer {
     border-top: 1px solid #d9dbe0;
   }
   .reader-header nav a {
-    display: grid;
-    align-content: center;
-    justify-items: center;
-    gap: 2px;
+    justify-content: center;
     min-height: 50px;
     border: 0;
     font-size: 0.875rem;
     line-height: 1.25;
     border-radius: 0.65rem;
-  }
-  .reader-header nav svg {
-    display: block;
-    width: 19px;
-    height: 19px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .reader-header nav a[aria-current] {
     background: #e4efff;

@@ -5,6 +5,16 @@ import { defineConfig } from "vitest/config";
 import { fetchPublic } from "./server/local-upstream.ts";
 import { relay } from "./server/worker.ts";
 
+// Loopback-only equivalent of the per-client Worker budget.
+let starts: number[] = [];
+async function localLimit() {
+  const now = Date.now();
+  starts = starts.filter((start) => now - start < 60000);
+  if (starts.length >= 60) return false;
+  starts.push(now);
+  return true;
+}
+
 // Keep Vite from answering preflight requests on behalf of the relay.
 const serveApi: Connect.NextHandleFunction = (request, response, next) => {
   if (!request.url?.startsWith("/api/")) return next();
@@ -26,7 +36,11 @@ const serveApi: Connect.NextHandleFunction = (request, response, next) => {
     init.body = Readable.toWeb(request) as ReadableStream<Uint8Array>;
     init.duplex = "half";
   }
-  void relay(new Request(`http://${host}${request.url}`, init), fetchPublic)
+  void relay(
+    new Request(`http://${host}${request.url}`, init),
+    fetchPublic,
+    localLimit,
+  )
     .then(async (result) => {
       response.writeHead(result.status, Object.fromEntries(result.headers));
       response.end(await result.text());

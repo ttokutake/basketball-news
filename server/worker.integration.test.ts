@@ -1,7 +1,12 @@
+import { readFileSync } from "node:fs";
 import { afterEach, expect, test, vi } from "vitest";
 import { cbsFeed } from "../src/feed";
 import { sources } from "./sources";
-import worker from "./worker";
+import handler from "./worker";
+
+const allow = { limit: async () => ({ success: true }) };
+const env = { FEED_RATE_LIMIT: allow, RELAY_RATE_LIMIT: allow };
+const serve = (req: Request) => handler.fetch(req, env);
 
 const origin = "https://reader.example.org";
 const feed = "https://feeds.example.org/news.xml";
@@ -18,6 +23,7 @@ function request(
     method: "POST",
     headers: {
       Origin: origin,
+      "CF-Connecting-IP": "192.0.2.1",
       "Sec-Fetch-Site": "same-origin",
       "X-RSS-Relay": "1",
       "Content-Type": "application/json",
@@ -62,7 +68,7 @@ test("only accepts same-origin JSON POST from the reader, including on errors", 
     request(null),
     request({ feed: "a".repeat(2049) }),
   ]) {
-    const r = await worker.fetch(req);
+    const r = await serve(req);
     secure(r);
     expect(r.status).toBeGreaterThanOrEqual(400);
     expect(await r.text()).toBe("");
@@ -96,7 +102,7 @@ test("rejects non-public destinations, aliases, secret query strings and noncano
     `${feed}#fragment`,
     feed + "a".repeat(1024),
   ]) {
-    expect((await worker.fetch(request({ feed: url }))).status, url).toBe(400);
+    expect((await serve(request({ feed: url }))).status, url).toBe(400);
   }
   expect(get).not.toHaveBeenCalled();
 });
@@ -108,7 +114,7 @@ test("fetches the feed once, forwards no credentials, returns only normalized JS
     .mockResolvedValueOnce(response(atom, "application/atom+xml"));
   vi.stubGlobal("fetch", get);
   const log = vi.spyOn(console, "warn");
-  const r = await worker.fetch(
+  const r = await serve(
     request({ feed }, { Cookie: "private", Authorization: "Bearer private" }),
   );
   secure(r);
@@ -130,7 +136,7 @@ test("fetches the feed once, forwards no credentials, returns only normalized JS
     cache: "no-store",
     signal: expect.any(AbortSignal),
   });
-  const result = await worker.fetch(
+  const result = await serve(
     request({ feed: "https://other.example.org/feed.atom" }),
   );
   expect((await result.json()).items[0]).toMatchObject({
@@ -171,7 +177,7 @@ test("rejects HTTP refusals, redirects, HTML, DTD, partial and oversized or malf
     get.mockReset();
     if (bad instanceof Error) get.mockRejectedValueOnce(bad);
     else get.mockResolvedValueOnce(bad);
-    const r = await worker.fetch(request());
+    const r = await serve(request());
     expect(r.status).toBe(502);
     secure(r);
     expect(await r.text()).toBe("");
@@ -189,9 +195,7 @@ test("preserves the domestic categories, article IDs, image and summary in the r
     get.mockResolvedValueOnce(
       response(`<rss><channel>${item}</channel></rss>`),
     );
-    const data = await (
-      await worker.fetch(request({ feed: s.feedUrl }))
-    ).json();
+    const data = await (await serve(request({ feed: s.feedUrl }))).json();
     expect(data.items[0]).toMatchObject({
       id: `${s.id}:${url}`,
       summary: "Excerpt",
@@ -200,7 +204,7 @@ test("preserves the domestic categories, article IDs, image and summary in the r
   }
 });
 
-test("limits six simultaneous requests and thirty attempts per minute, including failures", async () => {
+test("limits concurrent requests to six and releases slots after failures", async () => {
   vi.resetModules();
   const { default: isolated } = await import("./worker");
   vi.useFakeTimers();
@@ -213,18 +217,77 @@ test("limits six simultaneous requests and thirty attempts per minute, including
     return new Response(null, { status: 503 });
   });
   vi.stubGlobal("fetch", get);
-  const six = Array.from({ length: 6 }, () => isolated.fetch(request()));
-  expect((await isolated.fetch(request())).status).toBe(429);
+  const six = Array.from({ length: 6 }, () => isolated.fetch(request(), env));
+  expect((await isolated.fetch(request(), env)).status).toBe(429);
   release();
   await Promise.all(six);
-  for (let i = 6; i < 30; i++)
-    expect((await isolated.fetch(request())).status).toBe(502);
-  const limited = await isolated.fetch(request());
-  expect(limited.status).toBe(429);
-  secure(limited);
-  expect(get).toHaveBeenCalledTimes(30);
-  vi.setSystemTime(Date.now() + 60001);
-  expect((await isolated.fetch(request())).status).toBe(502);
+  expect(get).toHaveBeenCalledTimes(6);
+  expect((await isolated.fetch(request(), env)).status).toBe(502);
+});
+
+test("never contacts the feed if the client IP or either counter is unavailable", async () => {
+  const get = vi.fn();
+  vi.stubGlobal("fetch", get);
+  const noIp = request();
+  noIp.headers.delete("CF-Connecting-IP");
+  expect((await serve(noIp)).status).toBe(429);
+  for (const key of Object.keys(env)) {
+    for (const invalid of [
+      undefined,
+      {
+        limit: async () => {
+          throw new Error("unavailable");
+        },
+      },
+      { limit: async () => ({ success: "yes" }) },
+    ]) {
+      const r = await handler.fetch(request(), { ...env, [key]: invalid });
+      secure(r);
+      expect([429, 502]).toContain(r.status);
+      expect(await r.text()).toBe("");
+    }
+  }
+  expect(get).not.toHaveBeenCalled();
+});
+
+test("three batches of 20 per IP fit, then the IP and location budgets block further GETs", async () => {
+  const config = JSON.parse(
+    readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"),
+  );
+  const limits = [...config.ratelimits, ...config.previews.ratelimits];
+  expect(new Set(limits.map((l) => l.namespace_id)).size).toBe(4);
+  expect(config.compatibility_flags).toContain("global_fetch_strictly_public");
+  function counter(name: string) {
+    const { period, limit } = config.ratelimits.find(
+      (l: { name: string }) => l.name === name,
+    ).simple;
+    expect(period).toBe(60);
+    const counts = new Map<string, number>();
+    return {
+      limit: async ({ key }: { key: string }) => {
+        const n = (counts.get(key) ?? 0) + 1;
+        counts.set(key, n);
+        return { success: n <= limit };
+      },
+    };
+  }
+  const bindings = {
+    FEED_RATE_LIMIT: counter("FEED_RATE_LIMIT"),
+    RELAY_RATE_LIMIT: counter("RELAY_RATE_LIMIT"),
+  };
+  const get = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", get);
+  const attempt = (ip: string) =>
+    handler.fetch(request({ feed }, { "CF-Connecting-IP": ip }), bindings);
+  for (const ip of ["192.0.2.1", "192.0.2.2"]) {
+    for (let i = 0; i < 60; i++) expect((await attempt(ip)).status).toBe(502);
+    const limited = await attempt(ip);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("Retry-After")).toBe("60");
+    secure(limited);
+  }
+  expect((await attempt("192.0.2.3")).status).toBe(429);
+  expect(get).toHaveBeenCalledTimes(120);
 });
 
 test("a stalled POST body is cancelled before any GET", async () => {
@@ -238,7 +301,7 @@ test("a stalled POST body is cancelled before any GET", async () => {
     duplex: "half",
     signal: abort.signal,
   };
-  const pending = worker.fetch(new Request(path, init));
+  const pending = serve(new Request(path, init));
   abort.abort();
   expect((await pending).status).toBe(400);
   expect(get).not.toHaveBeenCalled();
@@ -258,7 +321,7 @@ test("aborts an upstream timeout without retrying", async () => {
     init.signal.throwIfAborted();
   });
   vi.stubGlobal("fetch", get);
-  const r = await isolated.fetch(request());
+  const r = await isolated.fetch(request(), env);
   expect(timer).toHaveBeenCalledWith(8000);
   expect(r.status).toBe(502);
   expect(get).toHaveBeenCalledTimes(1);
@@ -276,10 +339,10 @@ test("accepts Atom labelled as RDF XML but does not relay a general RDF document
       ),
     );
   vi.stubGlobal("fetch", get);
-  const r = await worker.fetch(
+  const r = await serve(
     request({ feed: "https://league.example.org/news.rdf" }),
   );
   expect(r.status).toBe(200);
   expect((await r.json()).items[0].title).toBe("New");
-  expect((await worker.fetch(request())).status).toBe(502);
+  expect((await serve(request())).status).toBe(502);
 });

@@ -1,13 +1,18 @@
 import { expect, test } from "@playwright/test";
 import type { Headline } from "../src/news";
-import { ordered, savedFeeds, withSavedFeeds } from "./subscriptions";
+import {
+  ordered,
+  savedFeeds,
+  thumbnail,
+  withSavedFeeds,
+} from "./subscriptions";
 
 const fixtures: Headline[] = [
   {
     id: "demo-nba",
     summary: "チームは残り時間を守り切った。",
     league: "NBA" as const,
-    thumbnailUrl: "/images/demo-basketball.png",
+    thumbnailUrl: "/images/test.svg",
     title: "若手ガードが終盤に連続得点",
     publisher: "NBAサンプル",
     publishedAt: "2026-12-09T02:00:00Z",
@@ -16,7 +21,7 @@ const fixtures: Headline[] = [
   {
     id: "demo-b",
     league: "Bリーグ",
-    thumbnailUrl: "/images/demo-basketball.png",
+    thumbnailUrl: "/images/test.svg",
     title: "ホームチームが延長戦を制す",
     publisher: "Bリーグサンプル",
     publishedAt: "2026-12-09T01:00:00Z",
@@ -29,9 +34,7 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/feed", (route) =>
     route.fulfill({ json: { items: fixtures, title: "News" } }),
   );
-  await page.route("**/images/demo-basketball.png*", (route) =>
-    route.fulfill({ path: "e2e/thumbnail.png", contentType: "image/png" }),
-  );
+  await page.route("**/images/test.svg*", (route) => route.fulfill(thumbnail));
 });
 
 test("opens in-app articles without further upstream requests at mobile width", async ({
@@ -91,7 +94,7 @@ test("keeps a cached list visible when a refresh fails", async ({ page }) => {
   await expect(page.getByText("チームは残り時間を守り切った。")).toBeVisible();
 });
 
-test("downloads only visible thumbnails and hides missing images", async ({
+test("downloads only visible thumbnails and uses placeholders for missing images", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 360 });
@@ -114,14 +117,14 @@ test("downloads only visible thumbnails and hides missing images", async ({
         ? undefined
         : index === 2
           ? "/bad-image.png"
-          : `/images/demo-basketball.png?index=${index}`,
+          : `/images/test.svg?index=${index}`,
   }));
   let nextRequests = 0;
   await page.route("**/api/feed", (route) => {
     nextRequests++;
     return route.fulfill({ json: ordered(items) });
   });
-  await page.route("**/images/demo-basketball.png?index=*", (route) => {
+  await page.route("**/images/test.svg?index=*", (route) => {
     imageRequests.push(
       new URL(route.request().url()).searchParams.get("index") ?? "",
     );

@@ -111,9 +111,10 @@ function Metadata({ item }: { item: Headline }) {
   );
 }
 
-function ArticleImage({ url }: { url: string }) {
+function ArticleImage({ url }: { url?: string }) {
   const [failed, setFailed] = useState(false);
-  if (failed) return null;
+  if (!url || failed)
+    return <span aria-hidden="true" className="article-image no-image" />;
   return (
     <img
       className="article-image"
@@ -125,13 +126,13 @@ function ArticleImage({ url }: { url: string }) {
   );
 }
 
-function HeadlineThumbnail({ url }: { url: string }) {
+function HeadlineThumbnail({ url }: { url?: string }) {
   const slot = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const element = slot.current;
-    if (!element) return;
+    if (!element || !url) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry?.isIntersecting && entry.intersectionRatio > 0) {
@@ -143,9 +144,10 @@ function HeadlineThumbnail({ url }: { url: string }) {
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [url]);
 
-  if (failed) return null;
+  if (!url || failed)
+    return <span aria-hidden="true" className="headline-thumbnail no-image" />;
   return (
     <span className="headline-thumbnail" ref={slot} aria-hidden="true">
       {visible && (
@@ -182,7 +184,7 @@ function ArticleView({ item }: { item: Headline }) {
       {paragraphs.length > 0 && (
         <p className="metadata">RSS配信分を表示しています。</p>
       )}
-      {item.thumbnailUrl && <ArticleImage url={item.thumbnailUrl} />}
+      <ArticleImage key={item.thumbnailUrl} url={item.thumbnailUrl} />
       {!paragraphs.length && <p>本文は配信元でご覧ください。</p>}
       {paragraphs.map((paragraph, index, paragraphs) => (
         <p
@@ -383,12 +385,10 @@ function NewsView({
               <div className="list-boundary">ここから前回の一覧</div>
             )}
             <button type="button" onClick={() => open(item)}>
-              {item.thumbnailUrl && (
-                <HeadlineThumbnail
-                  key={item.thumbnailUrl}
-                  url={item.thumbnailUrl}
-                />
-              )}
+              <HeadlineThumbnail
+                key={item.thumbnailUrl}
+                url={item.thumbnailUrl}
+              />
               <span>
                 <TranslatedText
                   text={item.title}
@@ -478,17 +478,9 @@ function App() {
         <header className="reader-header">
           <nav aria-label="メイン">
             <a href="#news" aria-current={!manage ? "page" : undefined}>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="3" y="4" width="18" height="16" rx="2" />
-                <path d="M7 9h10M7 13h10M7 17h6" />
-              </svg>
               記事一覧
             </a>
             <a href="#feeds" aria-current={manage ? "page" : undefined}>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="5" cy="19" r="1.5" fill="currentColor" />
-                <path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16" />
-              </svg>
               フィード管理
             </a>
           </nav>

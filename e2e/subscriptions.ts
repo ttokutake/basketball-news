@@ -2,6 +2,10 @@ import type { Page } from "@playwright/test";
 import { sources } from "../server/sources";
 import type { Headline } from "../src/news";
 import { type Subscription, storageKey } from "../src/subscriptions";
+export const thumbnail = {
+  contentType: "image/svg+xml",
+  body: '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90"><rect width="120" height="90" fill="#6495ed"/></svg>',
+};
 export const savedFeeds = sources.map((s) => ({
   url: s.feedUrl,
   title: `${s.publisher} · ${s.league}`,

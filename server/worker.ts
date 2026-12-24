@@ -29,9 +29,19 @@ async function upstream(url: URL, signal: AbortSignal) {
 }
 
 let active = 0;
-let starts: number[] = [];
+type RateLimit = {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+};
+type Environment = {
+  FEED_RATE_LIMIT: RateLimit;
+  RELAY_RATE_LIMIT: RateLimit;
+};
 
-export async function relay(request: Request, get = upstream) {
+export async function relay(
+  request: Request,
+  get: typeof upstream,
+  allowed: () => Promise<boolean>,
+) {
   const url = new URL(request.url);
   if (url.pathname !== "/api/feed") return reject(404);
   if (request.method !== "POST")
@@ -80,15 +90,11 @@ export async function relay(request: Request, get = upstream) {
     } catch {
       return reject(400);
     }
-    // Per-isolate budget, including upstream failures. Never store feed URLs.
-    const now = Date.now();
-    starts = starts.filter((start) => now - start < 60000);
-    if (starts.length >= 30)
+    if (!(await allowed()))
       return new Response(null, {
         status: 429,
         headers: { ...headers, "Retry-After": "60" },
       });
-    starts.push(now);
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
     const response = await get(target, signal);
     const data = await decodeFeed(response, target.href, true);
@@ -101,7 +107,14 @@ export async function relay(request: Request, get = upstream) {
 }
 
 export default {
-  fetch(request: Request) {
-    return relay(request);
+  fetch(request: Request, env: Environment) {
+    return relay(request, upstream, async () => {
+      const ip = request.headers.get("CF-Connecting-IP");
+      if (!ip || !env?.FEED_RATE_LIMIT || !env.RELAY_RATE_LIMIT) return false;
+      return (
+        (await env.FEED_RATE_LIMIT.limit({ key: ip })).success === true &&
+        (await env.RELAY_RATE_LIMIT.limit({ key: "all" })).success === true
+      );
+    });
   },
 };
