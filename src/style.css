@@ -298,9 +298,6 @@ footer {
   font-size: 1rem;
   font-weight: 700;
 }
-.feeds form p {
-  margin: 0;
-}
 .feeds textarea {
   resize: vertical;
   box-sizing: border-box;
@@ -331,7 +328,6 @@ footer {
   opacity: 0.55;
   cursor: default;
 }
-.feeds form p,
 .feeds small,
 .feeds h2 span {
   color: #586270;

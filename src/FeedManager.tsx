@@ -119,7 +119,7 @@ export function FeedManager({
           spellCheck={false}
           autoCapitalize="none"
           autoComplete="off"
-          placeholder="1行に1つのURL"
+          placeholder="公開URLを1行に1つ"
           required
           value={value}
           disabled={busy}
@@ -131,9 +131,6 @@ export function FeedManager({
         <button type="submit" disabled={busy || !value.trim()}>
           {busy ? "処理中…" : "登録"}
         </button>
-        <p>
-          公開RSS・Atom専用です。直接通信できない場合、URLをこのサイトに送って中継します。秘密のURLは入力しないでください。
-        </p>
       </form>
       {notice && <p role="status">{notice}</p>}
       <h2>
