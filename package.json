@@ -1,12 +1,11 @@
 {
-  "name": "basketball-news",
+  "name": "rss-feed-reader",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.26.0",
   "scripts": {
     "dev": "vite",
-    "dev:demo": "vite --mode demo",
     "preview": "vite preview",
     "build": "vite build",
     "lint": "biome ci .",

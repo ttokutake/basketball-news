@@ -1,6 +1,6 @@
 import type { Source } from "./rss";
 
-// Personal RSS reader feeds for loopback and the Access-protected Worker.
+// Fixed feed sources for local development and the Worker.
 export const sources: readonly Source[] = [
   {
     id: "basketballking-b-league",
@@ -9,6 +9,7 @@ export const sources: readonly Source[] = [
     feedUrl: "https://basketballking.jp/feed",
     articleOrigin: "https://basketballking.jp",
     articlePathPrefix: "/news/",
+    imageOrigins: ["https://basketballking.jp"],
     categories: ["Bリーグ", "B.PREMIER", "B.ONE", "B.NEXT"],
   },
   {

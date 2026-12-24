@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const port = process.env.BASKETBALL_TEST_PORT ?? "4189";
+const port = process.env.RSS_FEED_READER_TEST_PORT ?? "4189";
 const url = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
@@ -18,7 +18,7 @@ export default defineConfig({
       name: "chromium",
       use: {
         ...devices["Desktop Chrome"],
-        channel: process.env.BASKETBALL_BROWSER_CHANNEL,
+        channel: process.env.RSS_FEED_READER_BROWSER_CHANNEL,
       },
     },
   ],

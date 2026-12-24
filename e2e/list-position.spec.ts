@@ -1,7 +1,11 @@
 import { expect, type Page, test } from "@playwright/test";
+import { withSavedFeeds } from "./subscriptions";
 
 test.use({ viewport: { width: 390, height: 780 } });
-const key = "basketball-news:list-head";
+test.beforeEach(async ({ page }) => {
+  await withSavedFeeds(page);
+});
+const key = "rss-feed-reader:list-head";
 const label = "ここから前回の一覧";
 function headline(id: string) {
   return {
@@ -29,7 +33,7 @@ test("remembers the list head across scrolling and article navigation, then adva
   page,
 }) => {
   await page.addInitScript(() =>
-    localStorage.setItem("basketball-news:list-position", "14"),
+    localStorage.setItem("rss-feed-reader:list-position", "14"),
   );
   const ids = ["A", ...Array.from({ length: 18 }, (_, i) => String(i))];
   await page.route("**/api/news", (route) =>
@@ -81,12 +85,15 @@ test("remembers the list head across scrolling and article navigation, then adva
 });
 
 async function expectBottom(page: Page) {
+  const nav = await page.getByRole("navigation").boundingBox();
+  if (!nav) throw new Error("No navigation");
   await expect
     .poll(() =>
       page
         .locator('[data-article="A"]')
-        .evaluate((el) =>
-          Math.abs(el.getBoundingClientRect().bottom - innerHeight),
+        .evaluate(
+          (el, bottom) => Math.abs(el.getBoundingClientRect().bottom - bottom),
+          nav.y,
         ),
     )
     .toBeLessThan(2);
@@ -108,7 +115,9 @@ test("starts at the previous head and scrolls up toward the newest article", asy
   await expectBoundary(page, "A");
   await expectBottom(page);
   await expect(page.getByText("見出し 11")).toBeInViewport();
-  await expect(page.getByText("見出し older")).not.toBeInViewport();
+  const older = await page.locator('[data-article="older"]').boundingBox();
+  const nav = await page.getByRole("navigation").boundingBox();
+  expect(older?.y).toBeGreaterThanOrEqual((nav?.y ?? 780) - 1);
   await page.mouse.wheel(0, -2500);
   await expect(page.getByText("見出し 0", { exact: true })).toBeInViewport();
   expect(await saved(page)).toBe("0");
@@ -231,24 +240,34 @@ test("keeps the last complete head through failures, empty lists and partial res
   expect(await saved(page)).toBe("X");
 });
 
+async function singleHeadline(page: Page) {
+  await page.route("**/api/news", (route) =>
+    route.fulfill({ json: { items: [headline("new")], unavailable: [] } }),
+  );
+}
+
 test("does not substitute another article when the previous head is gone", async ({
   page,
 }) => {
+  await singleHeadline(page);
   await page.addInitScript((k) => localStorage.setItem(k, "gone"), key);
   await page.goto("/");
-  await expect.poll(() => saved(page)).toBe("demo-nba");
+  await expect.poll(() => saved(page)).toBe("new");
   await expect(page.getByText(label)).toHaveCount(0);
 });
 
-test("shows headlines even when storage is blocked", async ({ page }) => {
-  await page.addInitScript(() =>
-    Object.defineProperty(window, "localStorage", {
-      get() {
-        throw new Error("blocked");
-      },
-    }),
-  );
+test("shows subscribed headlines even when saving the list head fails", async ({
+  page,
+}) => {
+  await singleHeadline(page);
+  await page.addInitScript((head) => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, value) {
+      if (k === head) throw new Error("blocked");
+      original.call(this, k, value);
+    };
+  }, key);
   await page.goto("/");
-  await expect(page.getByText("若手ガードが終盤に連続得点")).toBeVisible();
+  await expect(page.getByText("見出し new")).toBeVisible();
   await expect(page.getByText(label)).toHaveCount(0);
 });

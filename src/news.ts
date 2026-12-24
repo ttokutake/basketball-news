@@ -2,7 +2,9 @@ export type League = "NBA" | "Bリーグ";
 
 export type Headline = {
   id: string;
-  league: League;
+  league?: League;
+  summary?: string;
+  external?: boolean; // Older cached headlines had no feed text.
   title: string;
   publisher: string;
   publishedAt: string;
@@ -14,6 +16,7 @@ export type Headline = {
 export type News = {
   items: Headline[];
   unavailable: string[];
+  unavailableIds?: string[];
   nextCursor?: string;
 };
 export type Article = {

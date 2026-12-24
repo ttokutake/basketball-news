@@ -1,7 +1,47 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { ARTICLE_TTL } from "../src/news";
+import { ARTICLE_TTL, type Headline } from "../src/news";
+import { withSavedFeeds } from "./subscriptions";
+
+const fixtures: Headline[] = [
+  {
+    id: "demo-nba",
+    league: "NBA",
+    thumbnailUrl: "/images/demo-basketball.png",
+    title: "若手ガードが終盤に連続得点",
+    publisher: "NBAサンプル",
+    publishedAt: "2026-12-09T02:00:00Z",
+    url: "https://example.com/nba",
+  },
+  {
+    id: "demo-b",
+    league: "Bリーグ",
+    thumbnailUrl: "/images/demo-basketball.png",
+    title: "ホームチームが延長戦を制す",
+    publisher: "Bリーグサンプル",
+    publishedAt: "2026-12-09T01:00:00Z",
+    url: "https://example.com/b-league",
+  },
+];
+
+test.beforeEach(async ({ page }) => {
+  await withSavedFeeds(page);
+  await page.route("**/api/news", (route) =>
+    route.fulfill({ json: { items: fixtures, unavailable: [] } }),
+  );
+  await page.route("**/api/articles/demo-nba", (route) =>
+    route.fulfill({
+      json: {
+        rssContent: "<p>チームは残り時間を守り切った。</p>",
+        image: {
+          url: "/images/demo-basketball.png",
+          alt: "屋内コートでゴールに向かうバスケットボールのイメージ",
+        },
+      },
+    }),
+  );
+});
 
 test("Wrangler points to the tested Worker and built site", () => {
   const { main, assets } = JSON.parse(readFileSync("wrangler.jsonc", "utf8"));
@@ -18,7 +58,7 @@ test("opens and refreshes an in-app article at mobile width", async ({
   let articleRequests = 0;
   await page.route("**/api/articles/demo-nba", async (route) => {
     articleRequests++;
-    await route.continue();
+    await route.fallback();
   });
   await page.goto("/");
   const nba = page.getByRole("button", { name: "若手ガードが終盤に連続得点" });
@@ -58,7 +98,7 @@ test("opens and refreshes an in-app article at mobile width", async ({
   expect(articleRequests).toBe(1);
 
   await page.evaluate((ttl) => {
-    const key = "basketball-news:v9:/api/articles/demo-nba";
+    const key = "rss-feed-reader:v9:/api/articles/demo-nba";
     const value = JSON.parse(sessionStorage.getItem(key) ?? "{}");
     sessionStorage.setItem(
       key,
@@ -83,7 +123,7 @@ test("keeps a cached article visible when refresh fails", async ({ page }) => {
   await page.goBack();
 
   await page.evaluate(() => {
-    const key = "basketball-news:v9:/api/articles/demo-nba";
+    const key = "rss-feed-reader:v9:/api/articles/demo-nba";
     const cached = JSON.parse(sessionStorage.getItem(key) ?? "{}");
     sessionStorage.setItem(key, JSON.stringify({ ...cached, savedAt: 0 }));
   });

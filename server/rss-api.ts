@@ -1,5 +1,6 @@
+import { feedText } from "../src/feed-text.ts";
 import { pageNews } from "./news-page.ts";
-import { parseFeed, type Source } from "./rss.ts";
+import { allowsArticle, parseFeed, type Source } from "./rss.ts";
 import { sources } from "./sources.ts";
 
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
@@ -8,6 +9,8 @@ class UpstreamError extends Error {}
 
 async function upstream(source: Source, accept: RegExp) {
   const response = await fetch(source.feedUrl, {
+    method: "GET",
+    credentials: "omit",
     headers: {
       Accept:
         "application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1",
@@ -16,7 +19,11 @@ async function upstream(source: Source, accept: RegExp) {
     signal: AbortSignal.timeout(8_000),
   });
   const contentType = response.headers.get("content-type") ?? "";
-  if (!response.ok || !accept.test(contentType)) {
+  if (
+    response.status !== 200 ||
+    response.redirected ||
+    !accept.test(contentType)
+  ) {
     const format = /html/i.test(contentType) ? "html" : "other";
     await response.body?.cancel();
     throw new UpstreamError(
@@ -81,11 +88,26 @@ async function fetchFeed(source: Source) {
   return xml;
 }
 
-async function news(configured: readonly Source[], after?: string) {
+async function news(
+  configured: readonly Source[],
+  after: string | undefined,
+  selected: boolean,
+  publicList: boolean,
+) {
+  // Only return a short excerpt for the requested page. Never fetch article pages.
+  const descriptions = new Map<string, string>();
   const results = await Promise.allSettled(
     configured.map(async (source) => {
       try {
-        return parseFeed(await fetchFeed(source), source);
+        return parseFeed(
+          await fetchFeed(source),
+          source,
+          publicList
+            ? (item, _content, _author, _image, description) => {
+                if (description) descriptions.set(item.id, description);
+              }
+            : undefined,
+        );
       } catch (error) {
         console.warn("RSS feed unavailable", {
           source: source.id,
@@ -100,21 +122,75 @@ async function news(configured: readonly Source[], after?: string) {
       }
     }),
   );
-  const unavailable = configured
-    .filter((_, index) => results[index].status === "rejected")
-    .map((source) => source.publisher);
+  const failed = configured.filter(
+    (_, index) => results[index].status === "rejected",
+  );
+  const unavailable = failed.map((source) => source.publisher);
   if (unavailable.length === configured.length)
     return Response.json({ unavailable }, { status: 502 });
   const items = results.flatMap((result) =>
     result.status === "fulfilled" ? result.value : [],
   );
-  return Response.json(pageNews(items, unavailable, after), privateResponse);
+  const data = pageNews(items, unavailable, after, selected ? 300 : 20);
+  if (publicList) {
+    data.items = data.items.map(
+      ({
+        id,
+        title,
+        publisher,
+        league,
+        language,
+        publishedAt,
+        url,
+        thumbnailUrl,
+      }) => ({
+        id,
+        title,
+        publisher,
+        league,
+        language,
+        publishedAt,
+        url,
+        thumbnailUrl,
+        summary: feedText(descriptions.get(id), 400),
+      }),
+    );
+  }
+  if (failed.length) data.unavailableIds = failed.map((s) => s.id);
+  return Response.json(data, privateResponse);
 }
 
 const articlePath = "/api/articles/";
 
-export async function rssApi(path: string, after?: string) {
-  if (path === "/api/news") return news(sources, after);
+export async function listNews(
+  after: string | undefined,
+  selection: string | undefined,
+  mode:
+    | "loopback"
+    | {
+        limit: (
+          cost: number,
+          load: () => Promise<Response>,
+        ) => Promise<Response>;
+      },
+) {
+  let chosen = sources;
+  if (selection !== undefined) {
+    if (selection.length > 256 || after !== undefined)
+      return new Response(null, { status: 400 });
+    const ids = selection.split(",");
+    chosen = sources.filter((s) => ids.includes(s.id));
+    if (chosen.length !== ids.length)
+      return new Response(null, { status: 400 });
+  }
+  const load = () =>
+    news(chosen, after, selection !== undefined, mode !== "loopback");
+  return mode === "loopback" ? load() : mode.limit(chosen.length, load);
+}
+
+// Used only by Vite on loopback. The public Worker has no article endpoint.
+export async function rssApi(path: string, after?: string, selection?: string) {
+  if (path === "/api/news") return listNews(after, selection, "loopback");
   if (!path.startsWith(articlePath)) return new Response(null, { status: 404 });
 
   let id: string;
@@ -126,6 +202,21 @@ export async function rssApi(path: string, after?: string) {
 
   const source = sources.find((source) => id.startsWith(`${source.id}:`));
   if (!source) return new Response(null, { status: 403 });
+  try {
+    const articleUrl = new URL(id.slice(source.id.length + 1));
+    if (
+      !allowsArticle(source, articleUrl) ||
+      articleUrl.hash ||
+      id !== `${source.id}:${articleUrl.href}`
+    )
+      return new Response(null, { status: 403 });
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+  return articleResponse(source, id);
+}
+
+async function articleResponse(source: Source, id: string) {
   try {
     let article:
       | {

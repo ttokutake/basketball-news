@@ -7,9 +7,13 @@ on:
 permissions:
   contents: read
 
+env:
+  WRANGLER_VERSION: "4.173.1"
+
+# Never cancel an active publish when a new commit reaches main.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
@@ -33,8 +37,6 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Validate Workers Builds expectations and mock API
-        run: node --test infra/workers-builds/check-workers-builds.test.mjs
       - name: Lint and formatting
         run: pnpm lint
       - name: Check for unused files
@@ -43,8 +45,6 @@ jobs:
         run: pnpm typecheck
       - name: Unit and integration tests with coverage
         run: pnpm test:coverage
-      - name: Check Access declaration and mock API
-        run: node --test infra/access/audit.test.mjs
   e2e:
     runs-on: ubuntu-latest
     steps:
@@ -63,10 +63,29 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Production build
         run: pnpm build
+      - name: Bundle the Worker without credentials
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          pnpm --package="wrangler@$WRANGLER_VERSION" dlx wrangler deploy --dry-run --config wrangler.jsonc --outdir worker
+          test -s worker/worker.js
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: End-to-end tests
         run: pnpm test:e2e
+      - name: Save the tested site for this main run
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && github.run_attempt == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-${{ github.sha }}
+          path: |
+            dist/
+            worker/worker.js
+            wrangler.jsonc
+          if-no-files-found: error
+          retention-days: 1
       - name: Upload Playwright failure diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -86,3 +105,66 @@ jobs:
           CHECKS_RESULT: ${{ needs.checks.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
         run: test "$CHECKS_RESULT" = success && test "$E2E_RESULT" = success
+
+  publish:
+    needs: verify
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == '1'
+    concurrency:
+      group: rss-feed-reader-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: cloudflare-production
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      - name: Require the CodeQL push run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/codeql.yml/runs"
+          for attempt in {1..60}; do
+            result=$(gh api "$runs?branch=main&event=push&head_sha=$GITHUB_SHA" \
+              --jq 'if .total_count == 1 then .workflow_runs[0].conclusion // "waiting" elif .total_count == 0 then "waiting" else "ambiguous" end')
+            case "$result" in
+              success) exit 0 ;;
+              waiting) sleep 10 ;;
+              *) echo "CodeQL: $result"; exit 1 ;;
+            esac
+          done
+          echo 'Timed out waiting for CodeQL'
+          exit 1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Prepare Wrangler without deployment credentials
+        run: npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts --min-release-age=3 --no-audit --no-fund "wrangler@$WRANGLER_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-${{ github.sha }}
+      - name: Reject reruns, overlapping Workers Builds and superseded commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test -s dist/index.html
+          test -s worker/worker.js
+          test -s wrangler.jsonc
+          # Avoid duplicate deploys if the Cloudflare GitHub App also picked up this commit.
+          checks="repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs"
+          test "$(gh api "$checks?app_id=85455&filter=all" --jq .total_count)" = 0
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Deploy the verified site
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          "$RUNNER_TEMP/cli/node_modules/.bin/wrangler" deploy worker/worker.js --no-bundle --config wrangler.jsonc --message "main $GITHUB_SHA"
