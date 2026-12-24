@@ -75,11 +75,10 @@ test.each(["共同通信", "Kyodo News"])(
 );
 
 test("prefers an allowed RSS thumbnail and falls back to an image enclosure", () => {
-  const config = { ...source, imageOrigins: ["https://example.com"] };
   const date = "<pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate>";
   const entries = [
     '<enclosure url="/fallback.jpg" type="image/jpeg"/><media:thumbnail url="/small.jpg"/>',
-    '<media:thumbnail url="https://elsewhere.example/small.jpg"/><enclosure url="/fallback.jpg" type="image/jpeg"/>',
+    '<media:thumbnail url="https://private.local/small.jpg"/><enclosure url="/fallback.jpg" type="image/jpeg"/>',
     '<media:thumbnail url="http://[bad"/><media:content url="/photo.jpg" medium="image"/>',
     '<enclosure url="/audio.mp3" type="audio/mpeg"/>',
   ]
@@ -89,7 +88,7 @@ test("prefers an allowed RSS thumbnail and falls back to an image enclosure", ()
     )
     .join("");
   const xml = `<rss xmlns:media="http://search.yahoo.com/mrss/"><channel>${entries}</channel></rss>`;
-  expect(parseFeed(xml, config).map((item) => item.thumbnailUrl)).toEqual([
+  expect(parseFeed(xml, source).map((item) => item.thumbnailUrl)).toEqual([
     "https://example.com/small.jpg",
     "https://example.com/fallback.jpg",
     "https://example.com/photo.jpg",
@@ -99,11 +98,10 @@ test("prefers an allowed RSS thumbnail and falls back to an image enclosure", ()
 
 test("uses an allowed embedded RSS photo when no media thumbnail is supplied", () => {
   const images =
-    '<img width="1" src="/pixel.png"><img src="https://other.example/photo.jpg"><img src="/photo.jpg?size=large&amp;crop=1">';
+    '<img width="1" src="/pixel.png"><img src="https://[::1]/photo.jpg"><img src="https://cdn.example.net/photo.jpg?size=large&amp;crop=1">';
   const rss = `<rss><channel><item><title>Game</title><link>https://example.com/articles/1</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[${images}]]></description></item></channel></rss>`;
-  const config = { ...source, imageOrigins: ["https://example.com"] };
-  expect(parseFeed(rss, config)[0].thumbnailUrl).toBe(
-    "https://example.com/photo.jpg?size=large&crop=1",
+  expect(parseFeed(rss, source)[0].thumbnailUrl).toBe(
+    "https://cdn.example.net/photo.jpg?size=large&crop=1",
   );
 });
 

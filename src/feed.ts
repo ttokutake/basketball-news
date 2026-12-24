@@ -4,38 +4,11 @@ import { sources } from "../server/sources.ts";
 import { embeddedImage, type FeedImage, mediaImage } from "./feed-image.ts";
 import { feedText } from "./feed-text.ts";
 import type { Headline } from "./news";
+import { webUrl } from "./web-url.ts";
 
 export type FeedResult = { title: string; items: Headline[] };
 export const cbsFeed = "https://www.cbssports.com/rss/headlines/nba/";
-const maxUrlLength = 1024;
 const maxBytes = 1024 * 1024;
-
-// URL normalizes alternate IPv4 spellings before the DNS-name check.
-function webUrl(input: string, base?: string) {
-  if (input.length > maxUrlLength || /[\\\p{Cc}]/u.test(input))
-    throw new Error("URL");
-  const url = new URL(input, base);
-  const host = url.hostname;
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.port ||
-    url.href.length > maxUrlLength ||
-    host.length > 253 ||
-    !/^[a-z]{2,63}$/.test(host.split(".").at(-1) ?? "") ||
-    !host.includes(".") ||
-    host
-      .split(".")
-      .some((part) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)) ||
-    /\.(?:localhost|local|localdomain|internal|home|lan|arpa|onion|invalid|test)$/.test(
-      host,
-    )
-  )
-    throw new Error("URL");
-  url.hash = "";
-  return url;
-}
 
 export function feedUrl(input: string) {
   const value = input.trim();
@@ -59,7 +32,7 @@ export function parseSubscription(
   let atom = false;
   let channel = false;
   let title = "";
-  // Preserve the former relay's article IDs, translation and trusted CDN.
+  // Preserve the former relay's article IDs and translation.
   const cbs = source === cbsFeed;
   let english = cbs;
   let entry:
@@ -170,16 +143,11 @@ export function parseSubscription(
     }
     if (seen.has(url)) return;
     seen.add(url);
-    const origins = [new URL(source).origin, new URL(url).origin];
-    if (cbs) origins.push("https://sportshub.cbsistatic.com");
-    const images = item.images.filter((image) =>
-      origins.includes(new URL(image.url).origin),
-    );
     const thumbnailUrl =
-      images.find((image) => image.thumbnail)?.url ??
-      images[0]?.url ??
-      embeddedImage(origins, item.content, url) ??
-      embeddedImage(origins, item.summary, url);
+      item.images.find((image) => image.thumbnail)?.url ??
+      item.images[0]?.url ??
+      embeddedImage(item.content, url) ??
+      embeddedImage(item.summary, url);
     const time = Date.parse(item.date.trim() || item.updated.trim());
     items.push({
       id: `${cbs ? "cbs-sports-nba" : "feed"}:${url}`,

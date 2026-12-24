@@ -440,7 +440,7 @@ for (const width of [320, 390]) {
       publisher: "News",
       publishedAt: "2026-01-02T00:00:00Z",
       summary: "First paragraph\nSecond paragraph",
-      thumbnailUrl: i === 1 ? undefined : `https://example.org/img/${i}`,
+      thumbnailUrl: i === 1 ? undefined : `https://cdn.example.net/img/${i}`,
     }));
     await page.route("**/api/feed", (route) =>
       route.fulfill({ json: ordered(items) }),
@@ -449,7 +449,7 @@ for (const width of [320, 390]) {
       urls.push("article");
       return route.abort();
     });
-    await page.route("https://example.org/**", (route) => {
+    await page.route("https://cdn.example.net/**", (route) => {
       const r = route.request();
       urls.push(new URL(r.url()).pathname);
       if (r.headers().referer || r.resourceType() !== "image")
@@ -498,6 +498,10 @@ for (const width of [320, 390]) {
     await late.tap();
     await expect(page.locator("article h2")).toHaveText("Story 16");
     await expect(page.getByText("First paragraph")).toBeVisible();
+    await expect(page.locator("article img")).toHaveAttribute(
+      "loading",
+      "lazy",
+    );
     await expect(page.locator("article img")).toHaveAttribute(
       "src",
       items[16].thumbnailUrl as string,

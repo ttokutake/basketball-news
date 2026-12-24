@@ -118,6 +118,7 @@ function ArticleImage({ url }: { url?: string }) {
   return (
     <img
       className="article-image"
+      loading="lazy"
       src={url}
       alt=""
       referrerPolicy="no-referrer"

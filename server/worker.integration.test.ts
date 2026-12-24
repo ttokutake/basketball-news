@@ -11,7 +11,7 @@ const serve = (req: Request) => handler.fetch(req, env);
 const origin = "https://reader.example.org";
 const feed = "https://feeds.example.org/news.xml";
 const path = `${origin}/api/feed`;
-const xml = `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>News</title><item><title>Story</title><link>https://feeds.example.org/1</link><description><![CDATA[<script>hidden</script><img src="/photo.jpg"/><p>${"x".repeat(500)}</p>]]></description><content:encoded>PRIVATE BODY</content:encoded></item></channel></rss>`;
+const xml = `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>News</title><item><title>Story</title><link>https://feeds.example.org/1</link><description><![CDATA[<script>hidden</script><img src="https://metadata.google.internal/p"/><img src="https://cdn.example.net/photo.jpg"/><p>${"x".repeat(500)}</p>]]></description><content:encoded>PRIVATE BODY</content:encoded></item></channel></rss>`;
 const atom =
   '<feed xmlns="http://www.w3.org/2005/Atom"><title>Posts</title><entry><title>New</title><link href="/post"/><summary>Summary</summary></entry></feed>';
 function request(
@@ -123,7 +123,7 @@ test("fetches the feed once, forwards no credentials, returns only normalized JS
   expect(body.items[0]).toMatchObject({
     title: "Story",
     summary: `${"x".repeat(400)}…`,
-    thumbnailUrl: "https://feeds.example.org/photo.jpg",
+    thumbnailUrl: "https://cdn.example.net/photo.jpg",
   });
   expect(JSON.stringify(body)).not.toMatch(
     /PRIVATE|hidden|<img|<script|rssContent/,

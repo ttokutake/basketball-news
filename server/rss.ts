@@ -13,7 +13,6 @@ export type Source = {
   feedUrl: string;
   articleOrigin: string;
   articlePathPrefix: string;
-  imageOrigins?: readonly string[];
   categories?: readonly string[];
 };
 
@@ -46,7 +45,6 @@ export function parseFeed(
   let thumbnailUrl: string | undefined;
   let enclosureUrl: string | undefined;
   let mainImage: FeedImage | undefined;
-  const origins = source.imageOrigins ?? [];
   let fields: Record<string, string> | undefined;
 
   function addText(text: string) {
@@ -71,7 +69,7 @@ export function parseFeed(
     }
     if (!fields) return;
     const candidate = mediaImage(tag, source.feedUrl);
-    if (!candidate || !origins.includes(new URL(candidate.url).origin)) return;
+    if (!candidate) return;
     if (candidate.thumbnail) thumbnailUrl ??= candidate.url;
     else {
       enclosureUrl ??= candidate.url;
@@ -111,8 +109,8 @@ export function parseFeed(
     const content = credits.encoded?.trim() || credits.description?.trim();
     const fallbackImage =
       !thumbnailUrl && !enclosureUrl
-        ? (embeddedImage(origins, credits.encoded, url.href) ??
-          embeddedImage(origins, credits.description, url.href))
+        ? (embeddedImage(credits.encoded, url.href) ??
+          embeddedImage(credits.description, url.href))
         : undefined;
     const item: Headline = {
       id: `${source.id}:${url.href}`,
