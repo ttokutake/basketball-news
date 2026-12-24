@@ -15,8 +15,6 @@ export type Source = {
   articlePathPrefix: string;
   imageOrigins?: readonly string[];
   categories?: readonly string[];
-  language?: "en";
-  rssWithHtmlContentType?: boolean;
 };
 
 export function allowsArticle(source: Source, url: URL) {
@@ -39,6 +37,7 @@ export function parseFeed(
     mainImageUrl?: string,
     description?: string,
   ) => void,
+  onFiltered?: () => void,
 ): Headline[] {
   const parser = new SaxesParser({ xmlns: true });
   const items: Headline[] = [];
@@ -58,7 +57,12 @@ export function parseFeed(
 
   parser.on("opentag", (tag) => {
     stack.push(tag.local);
-    if (tag.local === "item" && stack.at(-2) === "channel") {
+    if (
+      items.length < 50 &&
+      tag.local === "item" &&
+      stack.length === 3 &&
+      stack.at(-2) === "channel"
+    ) {
       fields = {};
       categories.clear();
       thumbnailUrl = undefined;
@@ -88,20 +92,21 @@ export function parseFeed(
     const { title, link, pubDate, ...credits } = fields;
     fields = undefined;
     const time = Date.parse(pubDate);
-    if (
-      (source.categories &&
-        !source.categories.some((tag) => categories.has(tag))) ||
-      !title?.trim() ||
-      !Number.isFinite(time)
-    )
-      return;
+    if (!title?.trim() || !Number.isFinite(time)) return;
     let url: URL;
     try {
       url = new URL(link);
     } catch {
       return;
     }
-    if (!allowsArticle(source, url)) return;
+    if (url.href.length > 1024 || !allowsArticle(source, url)) return;
+    if (
+      source.categories &&
+      !source.categories.some((tag) => categories.has(tag))
+    ) {
+      onFiltered?.();
+      return;
+    }
     url.hash = "";
     const content = credits.encoded?.trim() || credits.description?.trim();
     const fallbackImage =
@@ -112,7 +117,6 @@ export function parseFeed(
     const item: Headline = {
       id: `${source.id}:${url.href}`,
       league: source.league,
-      language: source.language,
       title: title.replace(/\s+/g, " ").trim(),
       publisher: credits.source?.trim() || source.publisher,
       publishedAt: new Date(time).toISOString(),

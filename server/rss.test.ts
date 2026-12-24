@@ -123,15 +123,11 @@ test("accepts only the four domestic King categories", () => {
   }
 });
 
-test("registers five feeds with only CBS in English", () => {
+test("keeps legacy article identifiers for both leagues", () => {
   expect(sources.map((s) => s.id).sort()).toEqual([
     "basket-count",
     "basket-count-nba",
     "basketballking-b-league",
     "basketballking-nba",
-    "cbs-sports-nba",
-  ]);
-  expect(sources.filter((s) => s.language === "en").map((s) => s.id)).toEqual([
-    "cbs-sports-nba",
   ]);
 });

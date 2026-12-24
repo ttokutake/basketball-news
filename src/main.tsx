@@ -9,17 +9,9 @@ import {
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { sources } from "../server/sources";
 import { loadCached } from "./cache";
 import { FeedManager } from "./FeedManager";
-import {
-  ARTICLE_TTL,
-  type Article,
-  type Headline,
-  NEWS_TTL,
-  type News,
-} from "./news";
-import { decodeArticle } from "./rss-content";
+import { type Headline, NEWS_TTL, type News } from "./news";
 import {
   createReader,
   type Subscription,
@@ -33,54 +25,39 @@ import {
 } from "./translation";
 import "./style.css";
 
-function useResource<T>(
-  url: string,
-  ttl: number,
-  canCache?: (value: T) => boolean,
-  decode?: (value: T) => T,
-  refreshOnMount = false,
-  load?: (retry: boolean) => Promise<T>,
+function useNews(
+  key: string,
+  refreshOnMount: boolean,
+  load: (retry: boolean) => Promise<News>,
 ) {
-  const [value, setValue] = useState<T>();
+  const [value, setValue] = useState<News>();
   const [status, setStatus] = useState<
-    "loading" | "updating" | "ready" | "error" | "source-only"
+    "loading" | "updating" | "ready" | "error"
   >("loading");
   const [attempt, setAttempt] = useState(0);
 
   const refresh = useRef(refreshOnMount);
   useEffect(() => {
     let active = true;
-    loadCached<T>(
-      url,
-      ttl,
-      async () => {
-        if (load) return load(attempt > 0);
-        const response = await fetch(url, { cache: "no-store" });
-        if (response.status === 403) throw new Error("source-only");
-        if (!response.ok) throw new Error("News request failed");
-        const data: T = await response.json();
-        return decode ? decode(data) : data;
-      },
+    loadCached<News>(
+      key,
+      NEWS_TTL,
+      () => load(attempt > 0),
       (data, state) => {
         if (active) {
           setValue(data);
           setStatus(state === "stale" ? "updating" : "ready");
         }
       },
-      canCache,
+      isComplete,
       refresh.current || attempt > 0,
-    ).catch((error: unknown) => {
-      if (active)
-        setStatus(
-          error instanceof Error && error.message === "source-only"
-            ? "source-only"
-            : "error",
-        );
+    ).catch(() => {
+      if (active) setStatus("error");
     });
     return () => {
       active = false;
     };
-  }, [url, ttl, attempt, canCache, decode, load]);
+  }, [key, attempt, load]);
 
   return {
     value,
@@ -100,8 +77,6 @@ function RequestStatus({
   retry: () => void;
 }) {
   if (status === "ready") return null;
-  if (status === "source-only")
-    return <p role="status">記事の本文は配信元で読めます。</p>;
   if (status === "error") {
     return (
       <p role="status">
@@ -136,45 +111,28 @@ function Metadata({ item }: { item: Headline }) {
   );
 }
 
-const defaultArticleImage = {
-  url: "/images/demo-basketball.png",
-  alt: "バスケットボールのイメージ画像",
-};
-
-function ArticleImage({
-  image,
-  optional,
-}: {
-  image: NonNullable<Article["image"]>;
-  optional?: boolean;
-}) {
+function ArticleImage({ url }: { url?: string }) {
   const [failed, setFailed] = useState(false);
-  if (failed && optional) return null;
-  const selected = failed ? defaultArticleImage : image;
+  if (!url || failed)
+    return <span aria-hidden="true" className="article-image no-image" />;
   return (
     <img
       className="article-image"
-      src={selected.url}
-      alt={selected.alt}
+      src={url}
+      alt=""
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
     />
   );
 }
 
-function HeadlineThumbnail({
-  url,
-  optional,
-}: {
-  url?: string;
-  optional?: boolean;
-}) {
+function HeadlineThumbnail({ url }: { url?: string }) {
   const slot = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const element = slot.current;
-    if (!element) return;
+    if (!element || !url) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry?.isIntersecting && entry.intersectionRatio > 0) {
@@ -186,17 +144,15 @@ function HeadlineThumbnail({
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [url]);
 
-  if (optional && (failed || !url)) return null;
-  const src = failed
-    ? defaultArticleImage.url
-    : (url ?? defaultArticleImage.url);
+  if (!url || failed)
+    return <span aria-hidden="true" className="headline-thumbnail no-image" />;
   return (
     <span className="headline-thumbnail" ref={slot} aria-hidden="true">
       {visible && (
         <img
-          src={src}
+          src={url}
           loading="lazy"
           alt=""
           referrerPolicy="no-referrer"
@@ -207,43 +163,11 @@ function HeadlineThumbnail({
   );
 }
 
-function LocalArticle({ item }: { item: Headline }) {
-  const article = useResource<Article>(
-    `/api/articles/${encodeURIComponent(item.id)}`,
-    ARTICLE_TTL,
-    undefined,
-    decodeArticle,
-  );
-  return <ArticleView item={item} article={article} />;
-}
-
-function hasFeedDetail(item: Headline) {
-  return item.summary !== undefined || item.external === true;
-}
-
-function ArticleView({
-  item,
-  article,
-}: {
-  item: Headline;
-  article?: ReturnType<typeof useResource<Article>>;
-}) {
+function ArticleView({ item }: { item: Headline }) {
   const [showOriginal, setShowOriginal] = useState(false);
   const canTranslate = useTranslationAvailable() && item.language === "en";
   const translate = canTranslate && !showOriginal;
-  const paragraphs =
-    article?.value?.paragraphs ??
-    item.summary?.split("\n").filter(Boolean) ??
-    [];
-  const image =
-    article?.value?.image ??
-    (article?.status === "loading"
-      ? undefined
-      : item.thumbnailUrl
-        ? { url: item.thumbnailUrl, alt: "" }
-        : article
-          ? defaultArticleImage
-          : undefined);
+  const paragraphs = item.summary?.split("\n").filter(Boolean) ?? [];
   return (
     <article>
       <h2>
@@ -257,17 +181,11 @@ function ArticleView({
         />
       )}
       <Metadata item={item} />
-      {article && <RequestStatus {...article} />}
-      {article?.value?.author && (
-        <p className="metadata">著者 {article.value.author}</p>
-      )}
-      {(article?.value?.fromRss || (!article && paragraphs.length > 0)) && (
+      {paragraphs.length > 0 && (
         <p className="metadata">RSS配信分を表示しています。</p>
       )}
-      {image && (
-        <ArticleImage key={image.url} image={image} optional={!article} />
-      )}
-      {!article && !paragraphs.length && <p>本文は配信元でご覧ください。</p>}
+      <ArticleImage key={item.thumbnailUrl} url={item.thumbnailUrl} />
+      {!paragraphs.length && <p>本文は配信元でご覧ください。</p>}
       {paragraphs.map((paragraph, index, paragraphs) => (
         <p
           key={
@@ -396,43 +314,24 @@ function NewsView({
   open: (item: Headline) => void;
   translate: boolean;
 }) {
-  const url = after
-    ? `/api/news?after=${encodeURIComponent(after)}`
-    : "/api/news";
   const context = useContext(ReaderContext);
-  const reader = context?.reader;
-  const onFailures = context?.onFailures;
+  if (!context) throw new Error("Missing reader");
+  const { reader, onFailures, feeds } = context;
   const load = useMemo(
-    () => (reader ? (retry: boolean) => reader.load(after, retry) : undefined),
+    () => (retry: boolean) => reader.load(after, retry),
     [reader, after],
   );
-  const news = useResource<News>(
-    reader ? reader.key + url : url,
-    NEWS_TTL,
-    isComplete,
-    undefined,
+  const news = useNews(
+    `${reader.key}|${after ?? ""}`,
     !after && previous === undefined,
     load,
   );
   useEffect(() => {
-    if (after || !onFailures) return;
-    if (news.status === "error")
-      onFailures(context?.feeds.map((f) => f.url) ?? []);
-    else if (news.status === "ready" && news.value) {
-      const { unavailable, unavailableIds } = news.value;
-      onFailures(
-        reader
-          ? unavailable
-          : sources
-              .filter(
-                (s) =>
-                  unavailableIds?.includes(s.id) ??
-                  unavailable.includes(s.publisher),
-              )
-              .map((s) => s.feedUrl),
-      );
-    }
-  }, [after, onFailures, news.status, news.value, reader, context?.feeds]);
+    if (after) return;
+    if (news.status === "error") onFailures(feeds.map((f) => f.url));
+    else if (news.status === "ready" && news.value)
+      onFailures(news.value.unavailable);
+  }, [after, onFailures, news.status, news.value, feeds]);
   const next = news.value?.nextCursor;
   const items = news.value?.items;
   const complete =
@@ -463,14 +362,11 @@ function NewsView({
   return (
     <>
       <RequestStatus {...news} />
-      {(!after || !reader) && Boolean(news.value?.unavailable.length) && (
+      {!after && Boolean(news.value?.unavailable.length) && (
         <p role="status">
           取得できなかった配信元{" "}
           {news.value?.unavailable
-            .map(
-              (name) =>
-                context?.feeds.find((f) => f.url === name)?.title ?? name,
-            )
+            .map((name) => feeds.find((f) => f.url === name)?.title ?? name)
             .join("、")}{" "}
           <button type="button" onClick={news.retry}>
             再試行
@@ -489,13 +385,10 @@ function NewsView({
               <div className="list-boundary">ここから前回の一覧</div>
             )}
             <button type="button" onClick={() => open(item)}>
-              {(item.thumbnailUrl || !hasFeedDetail(item)) && (
-                <HeadlineThumbnail
-                  key={item.thumbnailUrl}
-                  url={item.thumbnailUrl}
-                  optional={hasFeedDetail(item)}
-                />
-              )}
+              <HeadlineThumbnail
+                key={item.thumbnailUrl}
+                url={item.thumbnailUrl}
+              />
               <span>
                 <TranslatedText
                   text={item.title}
@@ -580,27 +473,14 @@ function App() {
 
   return (
     <main>
-      {article &&
-        (hasFeedDetail(article) ? (
-          <ArticleView key={article.id} item={article} />
-        ) : (
-          <LocalArticle key={article.id} item={article} />
-        ))}
+      {article && <ArticleView key={article.id} item={article} />}
       <div hidden={Boolean(article)}>
         <header className="reader-header">
           <nav aria-label="メイン">
             <a href="#news" aria-current={!manage ? "page" : undefined}>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="3" y="4" width="18" height="16" rx="2" />
-                <path d="M7 9h10M7 13h10M7 17h6" />
-              </svg>
               記事一覧
             </a>
             <a href="#feeds" aria-current={manage ? "page" : undefined}>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="5" cy="19" r="1.5" fill="currentColor" />
-                <path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16" />
-              </svg>
               フィード管理
             </a>
           </nav>
@@ -635,7 +515,7 @@ function App() {
             value={{ reader, feeds, onFailures: setFailed }}
           >
             <NewsView
-              key={reader?.key ?? "default"}
+              key={reader.key}
               onHead={rememberHead}
               alignment={alignment}
               previous={previous}

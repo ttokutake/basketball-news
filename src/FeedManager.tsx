@@ -7,6 +7,8 @@ import {
   subscribe,
 } from "./subscriptions";
 
+const names = new Intl.Collator("ja", { numeric: true, sensitivity: "accent" });
+
 export function FeedManager({
   feeds,
   failed,
@@ -105,6 +107,7 @@ export function FeedManager({
       setBusy(false);
     }
   }
+  const sorted = [...feeds].sort((a, b) => names.compare(a.title, b.title));
   return (
     <section className="feeds" aria-label="フィード管理">
       <form onSubmit={add} noValidate>
@@ -116,7 +119,7 @@ export function FeedManager({
           spellCheck={false}
           autoCapitalize="none"
           autoComplete="off"
-          placeholder="1行に1つのURL"
+          placeholder="公開URLを1行に1つ"
           required
           value={value}
           disabled={busy}
@@ -128,9 +131,6 @@ export function FeedManager({
         <button type="submit" disabled={busy || !value.trim()}>
           {busy ? "処理中…" : "登録"}
         </button>
-        <p>
-          ブラウザで直接読める公開RSS・Atomに対応しています。購読先はこのブラウザに保存します。
-        </p>
       </form>
       {notice && <p role="status">{notice}</p>}
       <h2>
@@ -138,7 +138,7 @@ export function FeedManager({
       </h2>
       {!feeds.length && <p>購読中のフィードはありません。</p>}
       <ul>
-        {feeds.map((feed) => (
+        {sorted.map((feed) => (
           <li key={feed.url}>
             <div>
               <strong>{feed.title}</strong>

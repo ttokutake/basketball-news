@@ -2,54 +2,37 @@
 
 利用者から見た動作は [仕様](spec.md) を参照してください。
 
-## コードの責務
+## 読み込みと中継
 
-| コード                                   | 責務                                                                                                            |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `src/main.tsx`                           | 一覧と記事を表示する。画面内に入った画像と、一覧末尾に到達したときの次ページを読み込む                          |
-| `src/cache.ts`、`src/rss-content.ts`     | キャッシュを取得・更新する。RSSのHTMLは画面に挿入せず、本文を段落のテキストに変換する                           |
-| `server/rss.ts`、`server/news-page.ts`   | RSSを正規化し、配信元・日時・記事URLを確認する。URLの重複を除いて並べ、公開日時と記事IDを使ったカーソルで区切る |
-| `server/rss-api.ts`、`server/sources.ts` | 実RSSから概要・画像URLを取得し、ローカル版に限り記事本文も返す                                                  |
-| `server/worker.ts`                       | WorkerからRSSのAPIを呼び出す                                                                                    |
+- `src/FeedManager.tsx` で購読先を編集し、`src/subscriptions.ts` で登録時は1件ずつ、一覧では同時3件まで取得します。`server/news-page.ts` がブラウザで原文URLの重複を除き、公開日時と記事IDで並べて20件ずつ表示します。
+- 毎回、資格情報や参照元なしで直接GETします。CORS拒否などブラウザの通信エラー時だけ中継を1回試します。オフラインと判明した場合、明示的なタイムアウト、読めたHTTPエラー、リダイレクト、形式不正は中継しません。CORSで隠れたステータスは判別できず、中継先でも拒否されたら終了します。
+- `src/feed.ts` は直接・中継共通です。HTTPSの標準ポートと公開用ドメイン名、1024文字以内のURLに限り、IPリテラル、ローカル名、資格情報を拒否します。クエリは `feed` または `format` に rss / rss2 / atom / xml を指定する場合だけ許可します。パスに含まれる秘密は検出できません。個人購読が許可された公開フィードだけを使います。
+- 上流の取得は8秒、展開後1 MiBまで。HTTP 200のUTF-8 XMLに限り、DTDを拒否しRSS・Atomの見出しとHTTPS記事リンクを確認します。MIMEが `application/rdf+xml` でも実体がRSS・Atomのときだけ受け付けます。最大50件を読み、直接取得では本文または概要を最大8,000文字、中継では概要のみ最大400文字に切り詰めます。表示はテキストです。記事ページや画像は中継しません。
+- `server/sources.ts` と `server/rss.ts` は国内4配信の既存記事ID、カテゴリや画像の互換用です。キングの総合RSSは対象カテゴリがなくても有効な記事があれば登録できます。CBS Sports NBAは直接取得専用で、従来のID・英語指定・画像CDNを維持します。
 
-一覧は同じオリジンの `GET /api/news` と `GET /api/news?after=…` を使います。`GET /api/articles/:id` はローカル版専用です。次ページは現在の末尾より古い項目を返します。同時刻の記事は記事IDで順序を決めます。
+## 中継APIの境界
 
-## 追加フィードと中継の範囲
-
-- `src/FeedManager.tsx` が購読を編集し、`src/subscriptions.ts` が端末内の一覧を組み立てます。従来の5配信だけを登録している場合は既存の一覧APIを利用します。それ以外の組み合わせでは、対象の配信があれば `/api/news?sources=…` に登録済みの配信IDだけを渡し、最大300件を他の見出しと合わせてURLで重複を除き、20件ずつ表示します。
-- 一般のフィードはブラウザから資格情報・参照元なしで直接GETします。同時取得は3件までです。登録時は1件ずつ確認し、通信やCORSで応答を取得できなくても入力URLをサーバーに送りません。
-- `src/feed.ts` でHTTPSの標準ポート、公開用ドメイン名、1024文字以内のURLに限定します。IPリテラル、ローカル用の名前、資格情報、リダイレクトを拒否します。クエリは `feed` または `format` で rss / rss2 / atom / xml を指定する場合だけ許可します。秘密を含むパスは判別できないので入力禁止です。
-- 8秒、展開後1 MiBまでのUTF-8のXML系レスポンスを対象に、DTDを拒否し、RSSのchannelまたはAtomのfeedから最大50件を読みます。本文または概要は最大8,000文字を目安にテキストに変換し、見出しとともにテキストとして描画します。
-- Workerの取得先は `server/sources.ts` の5配信に固定します。URLを指定するAPIはありません。公開版のAPIは一覧専用で、見出し・リンク・RSSの概要（description の先頭400文字までと省略記号）・画像URLなどを返します。記事本文や画像データは配信しません。利用者のヘッダーを転送せず、リダイレクトを追いません。リクエストURLの上限は8192文字、配信ごとに8秒・2 MiBまでです。
-- Workerの実行インスタンスごとに、同時6件・直近60秒間で30件までの上流取得に制限します。失敗も数え、超過時は429を返します。[Workersのfetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) は私設IP等に解決される接続を拒否します。ブラウザではDNSの解決先を固定できません。
-- インスタンス間の合算はできず、[Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) でも拠点ごとの概算です。配信先を増やす際は[Freeの上限](https://developers.cloudflare.com/workers/platform/limits/)、配信元への負荷と利用条件を確認します。
+- `server/worker.ts` は `POST /api/feed` だけを受け取り、Originの完全一致、`Sec-Fetch-Site: same-origin`、`X-RSS-Relay: 1`、`application/json` と、feed だけを持つ2 KiB以内のJSONを要求します。OPTIONSを拒否し、CORS許可ヘッダーを返しません。応答は `private, no-store`、同一オリジン限定のCORP、nosniff、サンドボックスCSPを付けます。
+- これらのヘッダーはブラウザ以外では偽装できます。サーバーでも宛先と応答を検証し、入力された公開フィード1件にだけGETします。利用者のヘッダーを転送せず、リダイレクトは追いません。応答は整形済みのJSONまたは本文なしのエラーです。購読先をリクエストURLやアプリログに記録しません。
+- [Workersのfetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) が接続時に私設IPやループバック、リンクローカル宛などを拒否します。`global_fetch_strictly_public` で同一ゾーンの公開ルートを通します。ブラウザの直接取得ではDNSの解決先は固定できません。ローカルではループバックからのみ受け、`server/local-upstream.ts` がIPv4の全回答を検査し、検査済みのアドレスにHTTPS接続を固定します。
+- [Workersのレート制限](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)は各拠点で毎分、同一IPで60件、全体で120件を目安に上流取得前に判定します。20件の登録・再読み込み・再試行を想定しています。共有IPでは枠を共有し、上流の失敗も数えます。拠点ごとの概算で、全世界の厳密な上限ではありません。本番とプレビューのカウンターは別です。
+- 同時に処理するのは実行インスタンスごとに6件までです。超過時は429を返し、IPや制限機能が利用できない場合も中継しません。ローカルはプロセスごとに直近60秒で60件までです。[Freeの上限](https://developers.cloudflare.com/workers/platform/limits/)も適用されます。プレビューURLとWorkerのログ保存は無効です。
 
 ## 保存形式
 
 購読先のURLと名前は localStorage の `rss-feed-reader:subscriptions:v1` に保存します。前回の先頭記事は `rss-feed-reader:list-head` に保存します。それぞれ新しいキーがない場合のみ、同じブラウザ・同じオリジンの旧キー `basketball-news:subscriptions:v1` と `basketball-news:list-head` を読みます。以後の保存は新しいキーを使います。未設定時は購読0件とし、フィードを取得しません。全件削除後も旧購読は復活しません。購読変更後のキャッシュは購読URLの組み合わせごとに区別します。
 
-一覧はAPIのURLごと、本文は記事IDごとに `sessionStorage` に保存します。データには取得日時を付け、キーに保存形式のバージョンを含めます。同じキーの並行リクエストは共有します。ストレージへの書き込みに失敗しても取得したデータは表示できます。一部の配信元が失敗した一覧はキャッシュを書き換えません。
+一覧と取得済みの記事は購読先とページごとに `sessionStorage` に保存します。データには取得日時を付け、キーに保存形式のバージョンを含めます。同じキーの並行リクエストは共有します。ストレージへの書き込みに失敗しても取得したデータは表示できます。一部の配信元が失敗した一覧はキャッシュを書き換えません。
 
-画像はURLのみを保存します。サーバー経由の配信は許可した配信元とCDN、ブラウザで取得する配信はフィードまたは記事と同じオリジンのHTTPS画像だけを使います。メディア要素・画像添付・フィード内の画像タグを確認し、一覧で画面内に入ったときにブラウザが参照元を送らず直接読み込みます。配信元には閲覧者のIPアドレスが伝わります。
-
-## URL登録時にサーバーで取得する配信元
-
-| リーグ  | 利用する配信元                                           |
-| ------- | -------------------------------------------------------- |
-| NBA     | バスケットボールキング、バスケット・カウント、CBS Sports |
-| Bリーグ | バスケットボールキング、バスケット・カウント             |
-
-開発とプレビューのサーバーはループバックで起動し、RSSのAPIもループバックからのリクエストに限定します。ローカルの記事画面はフィードの本文または抜粋を使います。記事ページへのアクセスが必要な場合は利用者が原文リンクを開きます。
-
-Cloudflare 上の一覧 API は見出しと配信元へのリンクなどを返します。プレビューURLとWorkerのログ保存は無効です。レスポンスには private, no-store を指定します。
+画像はURLのみを保存します。原則としてフィードまたは記事と同じオリジンのHTTPS画像を表示し、CBSは sportshub.cbsistatic.com も許可します。ブラウザが表示時に参照元なしで直接取得するため、配信先には閲覧者のIPアドレスが伝わります。
 
 ## 検証と運用
 
 | 層   | コマンド                | 主な対象                                                           |
 | ---- | ----------------------- | ------------------------------------------------------------------ |
 | 単体 | `pnpm test:unit`        | RSS正規化、画像URL、記事の並び順とページ境界、セッションキャッシュ |
-| 結合 | `pnpm test:integration` | ローカル実RSSとWorkerのAPI                                         |
-| E2E  | `pnpm test:e2e`         | スマホ幅320pxでの記事表示、追加取得、画像の遅延取得と代替画像      |
+| 結合 | `pnpm test:integration` | フィード検証とWorkerのAPI                                          |
+| E2E  | `pnpm test:e2e`         | スマホ幅320pxでの記事表示、ページ送り、画像の遅延取得と代替表示    |
 
 単体・結合テストは対象コードの近く、ブラウザE2Eは `e2e/` に置きます。単体・結合テストをまとめて実行するには `pnpm test`、カバレッジを確認するには `pnpm test:coverage` を使います。キャッシュとRSS正規化の文・分岐・関数・行が80%を下回るとCIが失敗します。
 
@@ -65,4 +48,4 @@ GitHub Actionsの `verify` は整形・lint、未使用ファイルの検出（`
 
 [CI](../.github/workflows/ci.yml) の publish は、保護された main への push の初回実行に限り、verify と同じ SHA の CodeQL 成功を待って直列で配信します。E2E 成功後に同じ実行から受け取った `dist/`、Wrangler の dry-run で生成した `worker/worker.js`、`wrangler.jsonc` を使い、Worker を再バンドルしません。main の更新や Cloudflare 側での同一コミットのビルドを検出した場合は停止します。
 
-配信結果が不明な場合は再送せず、Cloudflare の Deployments でバージョンのメッセージと main SHA を照合します。復旧時は main の更新を止め、配信終了後に [Rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) で直前の正常版に戻します。画面と一覧 API の応答、記事表示を確認します。
+配信結果が不明な場合は再送せず、Cloudflare の Deployments でバージョンのメッセージと main SHA を照合します。復旧時は main の更新を止め、配信終了後に [Rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) で直前の正常版に戻します。登録画面と中継APIの応答、記事表示を確認します。

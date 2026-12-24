@@ -1,6 +1,12 @@
 import { expect, test } from "@playwright/test";
+import { sources } from "../server/sources";
 import { storageKey } from "../src/subscriptions";
-import { savedFeeds, withSavedFeeds } from "./subscriptions";
+import {
+  ordered,
+  savedFeeds,
+  thumbnail,
+  withSavedFeeds,
+} from "./subscriptions";
 
 const rss = "https://feeds.example.org/news.xml";
 const atom = "https://example.org/posts.atom";
@@ -10,17 +16,27 @@ const second =
   '<feed xmlns="http://www.w3.org/2005/Atom"><title>Books</title><entry><title>&lt;img src=x onerror=alert(1)&gt;</title><updated>2026-12-11T12:00:00Z</updated><link href="/read"/></entry></feed>';
 test.use({ viewport: { width: 390, height: 780 }, hasTouch: true });
 test.beforeEach(async ({ page }) => {
-  await page.route("**/api/news*", (route) =>
-    route.fulfill({ json: { items: [], unavailable: [] } }),
-  );
+  for (const s of sources)
+    await page.route(s.feedUrl, (route) => route.abort());
+  await page.route("**/api/feed", (route) => {
+    const found = savedFeeds.find(
+      (f) => f.url === route.request().postDataJSON().feed,
+    );
+    return found
+      ? route.fulfill({ json: { title: found.title, items: [] } })
+      : route.fulfill({ status: 502 });
+  });
 });
 test("starts empty, then loads only manually registered server feeds", async ({
   page,
 }) => {
   const queries: string[] = [];
+  const attempts: string[] = [];
   page.on("request", (request) => {
+    if (savedFeeds.some((f) => f.url === request.url()))
+      attempts.push(request.url());
     const url = new URL(request.url());
-    if (url.pathname === "/api/news") queries.push(url.search);
+    if (url.pathname === "/api/feed") queries.push(request.postDataJSON().feed);
   });
   await page.goto("/");
   const start = page.getByRole("link", { name: "フィード管理を開く" });
@@ -36,22 +52,39 @@ test("starts empty, then loads only manually registered server feeds", async ({
     .getByLabel("RSSフィードのURL")
     .fill(savedFeeds.map((f) => f.url).join("\n"));
   await page.getByRole("button", { name: "登録", exact: true }).tap();
-  await expect(page.locator(".feeds li")).toHaveCount(5);
-  await page.reload();
-  await expect(page.locator(".feeds li")).toHaveCount(5);
-  const news = page.getByRole("link", { name: "記事一覧" });
-  await news.tap();
-  await expect.poll(() => queries).toEqual([""]);
-  await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
-  await page.locator(".feeds li button").first().tap();
-  await page.getByText("削除する").tap();
+  await expect(page.locator(".feeds li")).toHaveCount(4);
+  expect(attempts).toEqual(savedFeeds.map((f) => f.url));
+  expect(queries.splice(0)).toEqual(sources.map((s) => s.feedUrl));
+  expect(
+    await page.evaluate(
+      (key) => JSON.parse(localStorage.getItem(key) ?? "[]"),
+      storageKey,
+    ),
+  ).toEqual(savedFeeds);
   await page.reload();
   await expect(page.locator(".feeds li")).toHaveCount(4);
+  const news = page.getByRole("link", { name: "記事一覧" });
   await news.tap();
   await expect
-    .poll(() => queries.at(-1))
-    .toBe(
-      "?sources=basketballking-nba,basket-count,basket-count-nba,cbs-sports-nba",
+    .poll(() => queries.slice().sort())
+    .toEqual(savedFeeds.map((f) => f.url).sort());
+  queries.length = 0;
+  expect(attempts).toHaveLength(8);
+  await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
+  await page
+    .getByRole("button", { name: `${savedFeeds[0].title} を削除` })
+    .tap();
+  await page.getByText("削除する").tap();
+  await page.reload();
+  await expect(page.locator(".feeds li")).toHaveCount(3);
+  await news.tap();
+  await expect
+    .poll(() => queries.slice().sort())
+    .toEqual(
+      savedFeeds
+        .slice(1)
+        .map((f) => f.url)
+        .sort(),
     );
 });
 
@@ -177,7 +210,7 @@ test("manages subscriptions separately, preserves the previous head, deduplicate
     0,
   );
 });
-test("validates and reports failures, never forwards user URLs to the server and stays empty after the last deletion", async ({
+test("only relays connection failures and stays empty after the last deletion", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
@@ -225,13 +258,13 @@ test("validates and reports failures, never forwards user URLs to the server and
   await input.fill(rss);
   await page.getByRole("button", { name: "登録", exact: true }).tap();
   await expect(page.locator(".feeds").getByRole("status")).toContainText(
-    "直接取得できません",
+    "読み込めませんでした",
   );
   await expect(page.locator(".feeds li")).toHaveCount(0);
   failed = false;
   await page.getByRole("button", { name: "登録", exact: true }).tap();
   await expect(page.locator(".feeds li")).toHaveCount(1);
-  expect(relays).toBe(0);
+  expect(relays).toBe(1);
   await page.getByRole("link", { name: "記事一覧" }).tap();
   await expect(page.locator(".headlines button")).toHaveCount(1);
   failed = true;
@@ -239,7 +272,7 @@ test("validates and reports failures, never forwards user URLs to the server and
   await expect(page.getByRole("button", { name: "再試行" })).toBeVisible();
   await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
   await expect(page.getByText("取得できませんでした")).toBeVisible();
-  expect(relays).toBe(0);
+  expect(relays).toBe(2);
   await page.getByRole("button", { name: "Tech Weekly を削除" }).tap();
   await page.getByText("削除する").tap();
   await page.reload();
@@ -331,6 +364,7 @@ for (const width of [320, 390]) {
     const nav = page.getByRole("navigation");
     const submit = page.getByRole("button", { name: "登録", exact: true });
     await expect(input).toHaveAttribute("rows", "3");
+    await expect(nav.locator("svg")).toHaveCount(0);
     const box = await nav.boundingBox();
     if (!box) throw new Error("Missing tabs");
     expect(box.y + box.height).toBe(700);
@@ -355,12 +389,12 @@ for (const width of [320, 390]) {
     await expect(result).toContainText("登録 2件・未登録 3件");
     await expect(result).toContainText("5行目");
     await expect(result).toContainText("購読済み");
-    await expect(result).toContainText("直接取得できません");
+    await expect(result).toContainText("読み込めませんでした");
     await expect(input).toHaveValue(
       ["bad", savedFeeds[0].url, blocked].join("\n"),
     );
     expect(requests).toBe(2);
-    await expect(page.locator(".feeds li")).toHaveCount(7);
+    await expect(page.locator(".feeds li")).toHaveCount(6);
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     expect((await nav.boundingBox())?.y).toBe(box.y);
     const last = await page.locator(".feeds li").last().boundingBox();
@@ -370,9 +404,14 @@ for (const width of [320, 390]) {
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(width);
     await page.reload();
-    await expect(page.locator(".feeds li")).toHaveCount(7);
+    await expect(page.locator(".feeds li")).toHaveCount(6);
     await nav.getByText("記事一覧").tap();
     await expect(page.locator(".headlines button")).toHaveCount(2);
+    await nav.getByText("フィード管理").tap();
+    await expect(nav.getByText("フィード管理")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     await page.setViewportSize({ width: 1024, height: 768 });
     expect((await nav.boundingBox())?.y).toBeLessThan(60);
   });
@@ -394,8 +433,8 @@ for (const width of [320, 390]) {
       summary: "First paragraph\nSecond paragraph",
       thumbnailUrl: i === 1 ? undefined : `https://example.org/img/${i}`,
     }));
-    await page.route("**/api/news", (route) =>
-      route.fulfill({ json: { items, unavailable: [] } }),
+    await page.route("**/api/feed", (route) =>
+      route.fulfill({ json: ordered(items) }),
     );
     await page.route("**/api/articles/**", (route) => {
       urls.push("article");
@@ -407,10 +446,7 @@ for (const width of [320, 390]) {
       if (r.headers().referer || r.resourceType() !== "image")
         urls.push("unexpected");
       if (r.url().endsWith("/2")) return route.abort();
-      return route.fulfill({
-        path: "public/images/demo-basketball.png",
-        contentType: "image/png",
-      });
+      return route.fulfill(thumbnail);
     });
     await page.goto("/");
     const buttons = page.locator(".headlines button");
@@ -419,9 +455,27 @@ for (const width of [320, 390]) {
       "loading",
       "lazy",
     );
-    await expect(buttons.nth(1).locator(".headline-thumbnail")).toHaveCount(0);
     await expect.poll(() => urls.includes("/img/2")).toBe(true);
-    await expect(buttons.nth(2).locator(".headline-thumbnail")).toHaveCount(0);
+    for (const i of [1, 2]) {
+      const button = buttons.nth(i);
+      const slot = button.locator(".headline-thumbnail.no-image");
+      await expect(slot).toBeVisible();
+      await expect(button).toHaveAccessibleName(`Story ${i}`);
+      await expect(slot).toHaveCSS("aspect-ratio", "4 / 3");
+      await button.tap();
+      const fallback = page.locator("article .article-image.no-image");
+      await expect(fallback).toBeVisible();
+      await expect(fallback).toHaveAttribute("aria-hidden", "true");
+      await expect(fallback).toHaveCSS("aspect-ratio", "16 / 9");
+      expect(
+        await fallback.evaluate(
+          (el) => getComputedStyle(el, "::before").content,
+        ),
+      ).toBe('"No image"');
+      expect((await fallback.boundingBox())?.width).toBeLessThanOrEqual(256);
+      await page.goBack();
+      await expect(button).toBeVisible();
+    }
     expect(urls).not.toContain("/img/19");
     const late = buttons.nth(16);
     await late.scrollIntoViewIfNeeded();
@@ -453,6 +507,264 @@ for (const width of [320, 390]) {
     expect(urls).not.toContain("article");
     expect(urls).not.toContain("unexpected");
     await page.getByRole("link", { name: "フィード管理" }).tap();
-    await expect(page.locator(".feeds li")).toHaveCount(5);
+    await expect(page.locator(".feeds li")).toHaveCount(4);
   });
 }
+
+const cbs = "https://www.cbssports.com/rss/headlines/nba/";
+const story = "https://www.cbssports.com/nba/news/game/";
+const cbsXml = `<rss><channel><title>CBS NBA</title><item><title>Game report</title><link>${story}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description>Game summary</description></item></channel></rss>`;
+const cbsResponse = {
+  contentType: "text/xml",
+  headers: { "Access-Control-Allow-Origin": "*" },
+  body: cbsXml,
+};
+
+for (const prefix of ["basketball-news", "rss-feed-reader"]) {
+  test(`reads saved CBS directly and preserves the previous headline from ${prefix}`, async ({
+    page,
+  }) => {
+    const feeds = [...savedFeeds, { url: cbs, title: "CBS Sports · NBA" }];
+    const oldId = `cbs-sports-nba:${story}`;
+    await page.addInitScript(
+      ({ prefix, feeds, oldId }) => {
+        localStorage.setItem(
+          `${prefix}:subscriptions:v1`,
+          JSON.stringify(feeds),
+        );
+        localStorage.setItem(`${prefix}:list-head`, oldId);
+        Object.defineProperty(window, "Translator", {
+          value: {
+            availability: async () => "available",
+            create: async () => ({
+              translate: async (s: string) => `翻訳 ${s}`,
+            }),
+          },
+        });
+      },
+      { prefix, feeds, oldId },
+    );
+    const queries: string[] = [];
+    await page.route("**/api/feed", (route) => {
+      queries.push(route.request().postDataJSON().feed);
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              id: "new",
+              title: "国内の新着",
+              url: "https://basketballking.jp/news/1",
+              publishedAt: "2026-12-10T00:00:00Z",
+              publisher: "キング",
+              summary: "",
+            },
+          ],
+          title: "News",
+        },
+      });
+    });
+    let requests = 0;
+    await page.route(cbs, (route) => {
+      requests++;
+      return route.fulfill(cbsResponse);
+    });
+    await page.goto("/");
+    const card = page.locator(`[data-article="${oldId}"]`);
+    await expect(card.locator(".list-boundary")).toBeVisible();
+    await expect(card.getByRole("button")).toHaveText("翻訳 Game report");
+    await card.getByRole("button").tap();
+    await expect(page.getByText("翻訳 Game summary")).toBeVisible();
+    await expect(page.locator("article a")).toHaveAttribute("href", story);
+    await page.goBack();
+    expect(requests).toBe(1);
+    expect(queries.sort()).toEqual(savedFeeds.map((f) => f.url).sort());
+    await page.getByRole("link", { name: "フィード管理", exact: true }).tap();
+    await expect(page.locator(".feeds li strong")).toHaveText(
+      [4, 2, 3, 0, 1].map((i) => feeds[i].title),
+    );
+    await page.getByLabel("RSSフィードのURL").fill(cbs);
+    await page.getByRole("button", { name: "登録", exact: true }).tap();
+    await expect(page.locator(".feeds [role=status]")).toContainText(
+      "購読済み",
+    );
+    expect(
+      await page.evaluate(
+        (key) => localStorage.getItem(key),
+        `${prefix}:subscriptions:v1`,
+      ),
+    ).toBe(JSON.stringify(feeds));
+    if (prefix === "basketball-news")
+      expect(
+        await page.evaluate((key) => localStorage.getItem(key), storageKey),
+      ).toBeNull();
+    expect(requests).toBe(1);
+  });
+}
+
+test("CBS never falls back to the relay when a direct request fails", async ({
+  page,
+}) => {
+  await withSavedFeeds(page);
+  let failed = true;
+  const queries: string[] = [];
+  page.on("request", (req) => {
+    const url = new URL(req.url());
+    if (url.pathname === "/api/feed") queries.push(req.postDataJSON().feed);
+  });
+  await page.route(cbs, (route) =>
+    failed ? route.abort() : route.fulfill(cbsResponse),
+  );
+  await page.route(rss, (route) =>
+    route.fulfill({ ...cbsResponse, body: first }),
+  );
+  await page.goto("/#feeds");
+  const input = page.getByLabel("RSSフィードのURL");
+  await input.fill([cbs, rss].join("\n"));
+  const register = page.getByRole("button", { name: "登録", exact: true });
+  await register.tap();
+  await expect(input).toHaveValue(cbs);
+  await expect(page.locator(".feeds li")).toHaveCount(5);
+  failed = false;
+  await register.tap();
+  await expect(page.locator(".feeds li")).toHaveCount(6);
+  await page.getByRole("link", { name: "記事一覧" }).tap();
+  await expect(page.locator(".headlines button")).toHaveCount(2);
+  failed = true;
+  await page.reload();
+  await expect(page.getByText(/取得できなかった配信元.*CBS NBA/)).toBeVisible();
+  await expect(page.getByText("今日のニュース")).toBeVisible();
+  await expect(page.getByText("Game report")).toHaveCount(0);
+  failed = false;
+  await page.getByRole("button", { name: "再試行" }).tap();
+  await expect(page.getByText("Game report")).toHaveCount(1);
+  await expect.poll(() => queries.length).toBe(12);
+  expect(queries.every((q) => savedFeeds.some((f) => f.url === q))).toBe(true);
+});
+
+test("switches between direct and relay on CORS changes without editing subscriptions", async ({
+  page,
+}) => {
+  const url = rss;
+  const story = "https://feeds.example.org/story";
+  const id = `feed:${story}`;
+  const requests: string[] = [];
+  let allowed = true;
+  await page.route(url, (route) => {
+    requests.push("direct");
+    return route.fulfill({
+      contentType: "application/rss+xml",
+      headers: {
+        "Access-Control-Allow-Origin": allowed
+          ? "*"
+          : "https://elsewhere.example.org",
+      },
+      body: `<rss><channel><item><title>Direct game</title><link>${story}</link><pubDate>Wed, 09 Dec 2026 03:00:00 GMT</pubDate></item></channel></rss>`,
+    });
+  });
+  await page.route("**/api/feed", (route) => {
+    const req = route.request();
+    expect(req.method()).toBe("POST");
+    expect(req.postDataJSON()).toEqual({ feed: url });
+    expect(req.headers()["x-rss-relay"]).toBe("1");
+    expect(req.headers()["content-type"]).toBe("application/json");
+    requests.push("relay");
+    return route.fulfill({
+      json: {
+        items: [
+          {
+            id,
+            url: story,
+            title: "Relay game",
+            publisher: "feeds.example.org",
+            publishedAt: "2026-12-09T03:00:00Z",
+            summary: "",
+          },
+        ],
+        title: "News",
+      },
+    });
+  });
+  await page.goto("/#feeds");
+  await page.getByLabel("RSSフィードのURL").fill(url);
+  await page.getByRole("button", { name: "登録", exact: true }).tap();
+  await expect(page.locator(".feeds li")).toHaveCount(1);
+  await page.getByRole("link", { name: "記事一覧" }).tap();
+  const card = page.locator(`[data-article="${id}"] button`);
+  await expect(card).toHaveText("Direct game");
+  allowed = false;
+  await page.reload();
+  await expect(card).toHaveText("Relay game");
+  allowed = true;
+  await page.reload();
+  await expect(card).toHaveText("Direct game");
+  expect(requests).toEqual(["direct", "direct", "relay", "direct"]);
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), storageKey),
+  ).toBe(JSON.stringify([{ url, title: "feeds.example.org" }]));
+});
+
+test("the local relay also blocks cross-origin preflight, arbitrary URLs and GET", async ({
+  request,
+  baseURL,
+}) => {
+  const endpoint = "/api/feed";
+  const preflight = await request.fetch(endpoint, {
+    method: "OPTIONS",
+    headers: {
+      Origin: "https://other.example.org",
+      "Access-Control-Request-Method": "POST",
+      "Access-Control-Request-Headers": "x-rss-relay, content-type",
+    },
+  });
+  expect(preflight.status()).toBe(405);
+  expect(preflight.headers()["access-control-allow-origin"]).toBeUndefined();
+  expect((await request.get(endpoint)).status()).toBe(405);
+  const blocked = await request.post(endpoint, {
+    headers: {
+      Origin: String(baseURL),
+      "Sec-Fetch-Site": "same-origin",
+      "X-RSS-Relay": "1",
+    },
+    data: { feed: "https://127.0.0.1/internal" },
+  });
+  expect(blocked.status()).toBe(400);
+  expect(blocked.headers()["access-control-allow-origin"]).toBeUndefined();
+  expect(blocked.headers()["cross-origin-resource-policy"]).toBe("same-origin");
+  expect(await blocked.text()).toBe("");
+});
+
+test("sorts subscription names naturally without reordering storage or confusing duplicate names", async ({
+  page,
+}) => {
+  const feeds = ["東京", "Feed 10", "あさ", "Feed 2", "あさ"].map(
+    (title, i) => ({ title, url: `https://feeds.example.org/rss/${i}` }),
+  );
+  for (const { title, url } of feeds)
+    await page.route(url, (route) =>
+      route.fulfill({
+        ...cbsResponse,
+        body: first.replace("Tech Weekly", title),
+      }),
+    );
+  await page.goto("/#feeds");
+  await page
+    .getByLabel("RSSフィードのURL")
+    .fill(feeds.map((f) => f.url).join("\n"));
+  await page.getByRole("button", { name: "登録", exact: true }).tap();
+  const urls = page.locator(".feeds li small:first-of-type");
+  const stored = () =>
+    page.evaluate(
+      (key) => JSON.parse(localStorage.getItem(key) ?? "[]"),
+      storageKey,
+    );
+  const ordered = [3, 1, 2, 4, 0].map((i) => feeds[i].url);
+  await expect(urls).toHaveText(ordered);
+  expect(await stored()).toEqual(feeds);
+  await page.reload();
+  await expect(urls).toHaveText(ordered);
+  await page.getByRole("button", { name: "あさ を削除" }).last().tap();
+  await page.getByText("削除する").tap();
+  await page.reload();
+  await expect(urls).toHaveText(ordered.filter((url) => url !== feeds[4].url));
+  expect(await stored()).toEqual(feeds.slice(0, 4));
+});
