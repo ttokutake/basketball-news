@@ -43,16 +43,22 @@ test("starts empty, then loads only manually registered server feeds", async ({
   await expect(start).toBeInViewport();
   await page.reload();
   await start.tap();
-  await expect(page.locator(".feeds h2")).toContainText("0");
+  await expect(page.locator(".feeds > h2")).toContainText("0");
   expect(queries).toEqual([]);
   expect(
     await page.evaluate((key) => localStorage.getItem(key), storageKey),
   ).toBeNull();
+  const heading = page.locator(".feeds > h2");
+  const top = await heading.evaluate((el) => el.getBoundingClientRect().top);
   await page
     .getByLabel("RSSフィードのURL")
     .fill(savedFeeds.map((f) => f.url).join("\n"));
   await page.getByRole("button", { name: "登録", exact: true }).tap();
   await expect(page.locator(".feeds li")).toHaveCount(4);
+  await expect(page.locator(".feed-toast")).toHaveText("4件を登録しました");
+  expect(await heading.evaluate((el) => el.getBoundingClientRect().top)).toBe(
+    top,
+  );
   expect(attempts).toEqual(savedFeeds.map((f) => f.url));
   expect(queries.splice(0)).toEqual(sources.map((s) => s.feedUrl));
   expect(
@@ -109,7 +115,7 @@ test("keeps old subscriptions until edited and respects an empty new list", asyn
     await page.evaluate((key) => localStorage.getItem(key), legacyKey),
   ).toBe(previous);
   await page.reload();
-  await expect(page.locator(".feeds h2")).toContainText("0");
+  await expect(page.locator(".feeds > h2")).toContainText("0");
 });
 
 test("does not fall back to automatic subscriptions when storage is blocked", async ({
@@ -387,9 +393,12 @@ for (const width of [320, 390]) {
     await submit.press("Enter");
     const result = page.locator(".feeds").getByRole("status");
     await expect(result).toContainText("登録 2件・未登録 3件");
-    await expect(result).toContainText("5行目");
-    await expect(result).toContainText("購読済み");
-    await expect(result).toContainText("読み込めませんでした");
+    await expect(result).toContainText("1行目　公開HTTPS");
+    await expect(result).toContainText("2行目　このフィードは購読済み");
+    await expect(result).toContainText("3行目　読み込めませんでした");
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(input).toHaveAccessibleDescription(/未登録 3件/);
+    await expect(page.locator(".feed-toast")).toBeEmpty();
     await expect(input).toHaveValue(
       ["bad", savedFeeds[0].url, blocked].join("\n"),
     );
@@ -767,4 +776,91 @@ test("sorts subscription names naturally without reordering storage or confusing
   await page.reload();
   await expect(urls).toHaveText(ordered.filter((url) => url !== feeds[4].url));
   expect(await stored()).toEqual(feeds.slice(0, 4));
+});
+
+test("keyboard confirmation identifies the feed, handles failed storage and restores focus", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await withSavedFeeds(page, savedFeeds.slice(0, 2));
+  await page.goto("/#feeds");
+  const remove = page.getByRole("button", {
+    name: `${savedFeeds[0].title} を削除`,
+  });
+  const dialog = page.getByRole("dialog", { name: "フィードを削除しますか？" });
+  const cancel = dialog.getByRole("button", { name: "キャンセル" });
+  const confirm = dialog.getByRole("button", { name: "削除する" });
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveAccessibleDescription(
+    `${savedFeeds[0].title} ${savedFeeds[0].url}`,
+  );
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(confirm).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(remove).toBeFocused();
+  await expect(page.locator(".feeds li")).toHaveCount(2);
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (this === localStorage) {
+        Storage.prototype.setItem = save;
+        throw new Error("test quota");
+      }
+      save.call(this, key, value);
+    };
+  });
+  await page.keyboard.press("Enter");
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText("保存できません");
+  await expect(page.locator(".feeds li")).toHaveCount(2);
+  await confirm.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".feeds li button")).toBeFocused();
+  await expect(page.locator(".feed-toast")).toHaveText("削除しました");
+  await page.keyboard.press("Enter");
+  await confirm.press("Enter");
+  await expect(page.locator(".feeds > h2")).toBeFocused();
+  await expect(page.locator(".feeds li")).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText("購読中のフィードはありません。")).toBeVisible();
+});
+
+test("retries just the remaining URL and keeps the toast above the bottom tabs", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  let attempts = 0;
+  await page.route(rss, (r) => {
+    attempts++;
+    return r.fulfill({ ...cbsResponse, body: first });
+  });
+  await page.route(atom, (r) => r.abort());
+  await page.goto("/#feeds");
+  const field = page.getByLabel("RSSフィードのURL");
+  const submit = page.getByRole("button", { name: "登録", exact: true });
+  await field.fill([rss, atom].join("\n"));
+  const top = () => submit.evaluate((el) => el.getBoundingClientRect().top);
+  const before = await top();
+  await submit.tap();
+  await expect(field).toHaveValue(atom);
+  await expect(field).toHaveAccessibleDescription(/登録 1件・未登録 1件/);
+  expect(await top()).toBe(before);
+  await page.route(atom, (r) => r.fulfill({ ...cbsResponse, body: second }));
+  await submit.tap();
+  const toast = page.locator(".feed-toast");
+  await expect(toast).toHaveText("1件を登録しました");
+  await expect(toast).toHaveAttribute("aria-live", "polite");
+  await expect(field).toHaveValue("");
+  await expect(field).not.toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator(".feeds li")).toHaveCount(2);
+  expect(attempts).toBe(1);
+  expect(await top()).toBe(before);
+  const nav = await page.getByRole("navigation").boundingBox();
+  const box = await toast.boundingBox();
+  if (!nav || !box) throw new Error("Missing tabs or toast");
+  expect(box.y + box.height).toBeLessThan(nav.y);
+  await expect(toast).toBeEmpty({ timeout: 6500 });
+  await expect(page.locator(".feeds li")).toHaveCount(2);
 });
