@@ -1,38 +1,14 @@
 import { SaxesParser } from "saxes";
-import { embeddedImage, type FeedImage, mediaImage } from "./feed-image";
-import { feedText } from "./feed-text";
+import { parseFeed } from "../server/rss.ts";
+import { sources } from "../server/sources.ts";
+import { embeddedImage, type FeedImage, mediaImage } from "./feed-image.ts";
+import { feedText } from "./feed-text.ts";
 import type { Headline } from "./news";
+import { webUrl } from "./web-url.ts";
 
 export type FeedResult = { title: string; items: Headline[] };
-const maxUrlLength = 1024;
+export const cbsFeed = "https://www.cbssports.com/rss/headlines/nba/";
 const maxBytes = 1024 * 1024;
-
-// URL normalizes alternate IPv4 spellings before the DNS-name check.
-function webUrl(input: string, base?: string) {
-  if (input.length > maxUrlLength || /[\\\p{Cc}]/u.test(input))
-    throw new Error("URL");
-  const url = new URL(input, base);
-  const host = url.hostname;
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.port ||
-    url.href.length > maxUrlLength ||
-    host.length > 253 ||
-    !/^[a-z]{2,63}$/.test(host.split(".").at(-1) ?? "") ||
-    !host.includes(".") ||
-    host
-      .split(".")
-      .some((part) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)) ||
-    /\.(?:localhost|local|localdomain|internal|home|lan|arpa|onion|invalid|test)$/.test(
-      host,
-    )
-  )
-    throw new Error("URL");
-  url.hash = "";
-  return url;
-}
 
 export function feedUrl(input: string) {
   const value = input.trim();
@@ -44,7 +20,11 @@ export function feedUrl(input: string) {
   return url.href;
 }
 
-export function parseSubscription(xml: string, source: string): FeedResult {
+export function parseSubscription(
+  xml: string,
+  source: string,
+  excerpt = false,
+): FeedResult {
   const parser = new SaxesParser({ xmlns: true });
   const stack: { name: string; base: string; english: boolean }[] = [];
   const items: Headline[] = [];
@@ -52,7 +32,9 @@ export function parseSubscription(xml: string, source: string): FeedResult {
   let atom = false;
   let channel = false;
   let title = "";
-  let english = false;
+  // Preserve the former relay's article IDs and translation.
+  const cbs = source === cbsFeed;
+  let english = cbs;
   let entry:
     | {
         images: FeedImage[];
@@ -85,7 +67,7 @@ export function parseSubscription(xml: string, source: string): FeedResult {
     if (stack.length > 32) invalid();
     if (!parent) {
       atom = name === "feed" && tag.uri === "http://www.w3.org/2005/Atom";
-      if (!atom && name !== "rss") invalid();
+      if (!atom && (name !== "rss" || tag.uri)) invalid();
       return;
     }
     if (!atom && stack.length === 2 && name === "channel") channel = true;
@@ -161,22 +143,20 @@ export function parseSubscription(xml: string, source: string): FeedResult {
     }
     if (seen.has(url)) return;
     seen.add(url);
-    const origins = [new URL(source).origin, new URL(url).origin];
-    const images = item.images.filter((image) =>
-      origins.includes(new URL(image.url).origin),
-    );
     const thumbnailUrl =
-      images.find((image) => image.thumbnail)?.url ??
-      images[0]?.url ??
-      embeddedImage(origins, item.content, url) ??
-      embeddedImage(origins, item.summary, url);
+      item.images.find((image) => image.thumbnail)?.url ??
+      item.images[0]?.url ??
+      embeddedImage(item.content, url) ??
+      embeddedImage(item.summary, url);
     const time = Date.parse(item.date.trim() || item.updated.trim());
     items.push({
-      id: `feed:${url}`,
+      id: `${cbs ? "cbs-sports-nba" : "feed"}:${url}`,
       url,
       title: headline,
       publisher: "",
-      summary: feedText(item.content, 8000) || feedText(item.summary, 8000),
+      summary: excerpt
+        ? feedText(item.summary, 400)
+        : feedText(item.content, 8000) || feedText(item.summary, 8000),
       thumbnailUrl,
       publishedAt: Number.isFinite(time) ? new Date(time).toISOString() : "",
       language: item.english ? "en" : undefined,
@@ -195,29 +175,69 @@ export function parseSubscription(xml: string, source: string): FeedResult {
 
 export class BrowserNetworkError extends Error {}
 
+export const accept =
+  "application/rss+xml, application/atom+xml, application/rdf+xml, application/xml, text/xml";
+
 export async function readFeed(input: string): Promise<FeedResult> {
   const url = feedUrl(input);
   const response = await fetch(url, {
     method: "GET",
+    cache: "no-store",
     credentials: "omit",
     redirect: "manual",
     mode: "cors",
     referrerPolicy: "no-referrer",
-    headers: {
-      Accept:
-        "application/rss+xml, application/atom+xml, application/xml, text/xml",
-    },
+    headers: { Accept: accept },
     signal: AbortSignal.timeout(8000),
   }).catch((error: unknown) => {
     if (error instanceof TypeError) throw new BrowserNetworkError();
     throw error;
   });
+  return decodeFeed(response, url, false);
+}
+
+export async function boundedText(
+  body: ReadableStream<Uint8Array>,
+  limit: number,
+  signal?: AbortSignal,
+) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  const abort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  let text = "";
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const { value, done } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) throw new Error("Too large");
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    await reader.cancel();
+  }
+}
+
+export async function decodeFeed(
+  response: Response,
+  url: string,
+  excerpt: boolean,
+): Promise<FeedResult> {
   const type = response.headers.get("content-type")?.split(";")[0].trim();
   if (
     response.status !== 200 ||
     !response.body ||
     response.redirected ||
-    !/^(?:application\/(?:rss\+xml|atom\+xml|xml)|text\/xml)$/i.test(
+    response.headers.has("content-range") ||
+    !/^(?:application\/(?:rss\+xml|atom\+xml|rdf\+xml|xml)|text\/xml)$/i.test(
       type ?? "",
     ) ||
     Number(response.headers.get("content-length")) > maxBytes
@@ -225,20 +245,31 @@ export async function readFeed(input: string): Promise<FeedResult> {
     await response.body?.cancel();
     throw new Error("Feed unavailable");
   }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let size = 0,
-    xml = "";
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) throw new Error("Too large");
-      xml += decoder.decode(value, { stream: true });
+  const xml = await boundedText(response.body, maxBytes);
+  const result = parseSubscription(xml, url, excerpt);
+  const source = sources.find((s) => s.feedUrl === url);
+  if (source) {
+    result.title = `${source.publisher} · ${source.league}`;
+    // If a relay publisher enables CORS, keep its categories and IDs.
+    let filtered = false;
+    result.items = parseFeed(
+      xml,
+      source,
+      (item, content, _author, _image, description) => {
+        item.summary = excerpt
+          ? feedText(description, 400)
+          : feedText(content, 8000);
+      },
+      () => {
+        filtered = true;
+      },
+    );
+    if (!result.items.length && !filtered) throw new Error("Invalid source");
+    for (const item of result.items) {
+      item.summary ??= "";
+      item.title = item.title.slice(0, 300);
+      item.publisher = item.publisher.slice(0, 100);
     }
-    return parseSubscription(xml + decoder.decode(), url);
-  } finally {
-    await reader.cancel();
   }
+  return result;
 }

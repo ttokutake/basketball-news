@@ -6,7 +6,31 @@
   "preview_urls": false,
   "main": "./server/worker.ts",
   "observability": { "enabled": false },
+  "ratelimits": [
+    {
+      "name": "FEED_RATE_LIMIT",
+      "namespace_id": "148874731",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RELAY_RATE_LIMIT",
+      "namespace_id": "148874732",
+      "simple": { "limit": 120, "period": 60 }
+    }
+  ],
   "previews": {
+    "ratelimits": [
+      {
+        "name": "FEED_RATE_LIMIT",
+        "namespace_id": "148874733",
+        "simple": { "limit": 60, "period": 60 }
+      },
+      {
+        "name": "RELAY_RATE_LIMIT",
+        "namespace_id": "148874734",
+        "simple": { "limit": 120, "period": 60 }
+      }
+    ],
     "observability": { "enabled": false, "traces": { "enabled": false } }
   },
   "assets": {

@@ -1,16 +1,17 @@
 import { expect, type Page, test } from "@playwright/test";
-import { withSavedFeeds } from "./subscriptions";
+import { ordered, savedFeeds, withSavedFeeds } from "./subscriptions";
 
 test.use({ viewport: { width: 390, height: 780 } });
 test.beforeEach(async ({ page }) => {
-  await withSavedFeeds(page);
+  await withSavedFeeds(page, savedFeeds.slice(0, 2));
 });
 const key = "rss-feed-reader:list-head";
 const label = "ここから前回の一覧";
 function headline(id: string) {
   return {
     id,
-    league: "NBA",
+    summary: "記事の本文",
+    league: "NBA" as const,
     title: `見出し ${id}`,
     publisher: "サンプル",
     publishedAt: "2026-12-09T02:00:00Z",
@@ -36,11 +37,8 @@ test("remembers the list head across scrolling and article navigation, then adva
     localStorage.setItem("rss-feed-reader:list-position", "14"),
   );
   const ids = ["A", ...Array.from({ length: 18 }, (_, i) => String(i))];
-  await page.route("**/api/news", (route) =>
-    route.fulfill({ json: { items: ids.map(headline), unavailable: [] } }),
-  );
-  await page.route("**/api/articles/14", (route) =>
-    route.fulfill({ json: { paragraphs: ["記事の本文"] } }),
+  await page.route("**/api/feed", (route) =>
+    route.fulfill({ json: ordered(ids.map(headline)) }),
   );
   await page.goto("/");
   await expect.poll(() => saved(page)).toBe("A");
@@ -108,8 +106,8 @@ test("starts at the previous head and scrolls up toward the newest article", asy
     "A",
     "older",
   ];
-  await page.route("**/api/news", (route) =>
-    route.fulfill({ json: { items: ids.map(headline), unavailable: [] } }),
+  await page.route("**/api/feed", (route) =>
+    route.fulfill({ json: ordered(ids.map(headline)) }),
   );
   await page.goto("/");
   await expectBoundary(page, "A");
@@ -121,9 +119,6 @@ test("starts at the previous head and scrolls up toward the newest article", asy
   await page.mouse.wheel(0, -2500);
   await expect(page.getByText("見出し 0", { exact: true })).toBeInViewport();
   expect(await saved(page)).toBe("0");
-  await page.route("**/api/articles/0", (route) =>
-    route.fulfill({ json: { paragraphs: ["記事の本文"] } }),
-  );
   await page.getByRole("button", { name: "見出し 0", exact: true }).click();
   await expect(page.getByText("記事の本文")).toBeVisible();
   await page.goBack();
@@ -135,44 +130,59 @@ for (const interrupt of [false, true]) {
   test(
     interrupt
       ? "cancels pending alignment on manual scroll"
-      : "loads the second page once for initial alignment",
+      : "loads the second page from the same snapshot for alignment",
     async ({ page }) => {
       await page.addInitScript((k) => localStorage.setItem(k, "A"), key);
+      const ids = [...Array.from({ length: 21 }, (_, i) => String(i)), "A"];
       let requests = 0;
-      await page.route("**/api/news", (route) =>
-        route.fulfill({
-          json: {
-            items: Array.from({ length: 20 }, (_, i) => headline(String(i))),
-            nextCursor: "next",
-            unavailable: [],
-          },
-        }),
-      );
-      let release = () => {};
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      await page.route("**/api/news?after=next", async (route) => {
+      await page.route("**/api/feed", (route) => {
         requests++;
-        await gate;
-        return route.fulfill({
-          json: { items: [headline("Y"), headline("A")], unavailable: [] },
-        });
+        return route.fulfill({ json: ordered(ids.map(headline)) });
       });
       await page.goto("/");
-      await expect.poll(() => requests).toBe(1);
       if (interrupt) {
+        // Keep the cached first page visible until the user has scrolled.
+        await expectBoundary(page, "A");
+        await expectBottom(page);
+        expect(requests).toBe(2);
+        requests = 0;
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await page.route("**/api/feed", async (route) => {
+          await gate;
+          await route.fallback();
+        });
+        await page.reload();
+        await expect(page.locator("li")).toHaveCount(20);
         await page.mouse.wheel(0, 350);
         await expect
           .poll(() => page.evaluate(() => scrollY))
           .toBeGreaterThan(0);
+        // Browser scroll anchoring compensates when the updating label disappears.
+        const anchor = page.getByRole("button", {
+          name: "見出し 4",
+          exact: true,
+        });
+        await expect(anchor).toBeInViewport();
+        const top = () =>
+          anchor.evaluate((el) => el.getBoundingClientRect().top);
+        const before = await top();
+        release();
+        await expect.poll(() => saved(page)).toBe("0");
+        await expect(page.locator("li")).toHaveCount(20);
+        await expect.poll(top).toBe(before);
+        await page.mouse.wheel(0, 10000);
+        await expectBoundary(page, "A");
+        await expect(
+          page.getByText("見出し 0", { exact: true }),
+        ).not.toBeInViewport();
+      } else {
+        await expectBoundary(page, "A");
+        await expectBottom(page);
       }
-      const before = await page.evaluate(() => scrollY);
-      release();
-      await expectBoundary(page, "A");
-      if (interrupt) expect(await page.evaluate(() => scrollY)).toBe(before);
-      else await expectBottom(page);
-      expect(requests).toBe(1);
+      expect(requests).toBe(2);
       expect(await saved(page)).toBe("0");
     },
   );
@@ -183,29 +193,27 @@ test("stops after three pages and still marks a later match on manual pagination
 }) => {
   await page.addInitScript((k) => localStorage.setItem(k, "A"), key);
   let requests = 0;
-  await page.route("**/api/news*", (route) => {
-    const n = ++requests;
-    return route.fulfill({
-      json: {
-        items:
-          n === 4
-            ? [headline("A")]
-            : Array.from({ length: 20 }, (_, i) =>
-                headline(String(n * 20 + i)),
-              ),
-        nextCursor: n < 4 ? String(n) : undefined,
-        unavailable: [],
-      },
-    });
+  await page.route("**/api/feed", (route) => {
+    requests++;
+    const start =
+      route.request().postDataJSON().feed === savedFeeds[0].url ? 0 : 30;
+    const items = Array.from({ length: 30 }, (_, i) =>
+      headline(String(start + i)),
+    );
+    if (start) items.push(headline("A"));
+    const data = ordered(items);
+    if (start)
+      for (const item of data.items)
+        item.publishedAt = item.publishedAt.replace("12-09", "12-08");
+    return route.fulfill({ json: data });
   });
   await page.goto("/");
   await expect(page.locator("li")).toHaveCount(60);
-  await expect(page.getByText("見出し 20")).toBeInViewport();
-  expect(requests).toBe(3);
+  await expect(page.getByText("見出し 0", { exact: true })).toBeInViewport();
   await page.mouse.wheel(0, 10000);
   await expectBoundary(page, "A");
-  expect(requests).toBe(4);
-  expect(await saved(page)).toBe("20");
+  expect(requests).toBe(2);
+  expect(await saved(page)).toBe("0");
 });
 
 test("keeps the last complete head through failures, empty lists and partial results", async ({
@@ -214,35 +222,39 @@ test("keeps the last complete head through failures, empty lists and partial res
   await page.addInitScript((k) => {
     if (!localStorage.getItem(k)) localStorage.setItem(k, "A");
   }, key);
-  let attempt = 0;
-  await page.route("**/api/news", (route) => {
-    attempt++;
-    if (attempt === 1) return route.fulfill({ status: 502 });
+  let attempt = 1;
+  await page.route("**/api/feed", (route) => {
+    if (
+      attempt === 1 ||
+      (attempt === 3 &&
+        route.request().postDataJSON().feed === savedFeeds[0].url)
+    )
+      return route.fulfill({ status: 502 });
     return route.fulfill({
-      json: {
-        items: attempt === 2 ? [] : [headline("X"), headline("A")],
-        unavailable: attempt === 3 ? ["サンプル"] : [],
-      },
+      json: ordered(attempt === 2 ? [] : [headline("X"), headline("A")]),
     });
   });
   await page.goto("/");
   await expect(page.getByText(/取得できませんでした/)).toBeVisible();
   expect(await saved(page)).toBe("A");
+  attempt++;
   await page.getByRole("button", { name: "再試行" }).click();
   await expect(page.getByText("表示できる記事はありません。")).toBeVisible();
   expect(await saved(page)).toBe("A");
+  attempt++;
   await page.reload();
   await expect(page.getByText(/取得できなかった配信元/)).toBeVisible();
   await expect(page.getByText(label)).toHaveCount(0);
   expect(await saved(page)).toBe("A");
+  attempt++;
   await page.getByRole("button", { name: "再試行" }).click();
   await expectBoundary(page, "A");
   expect(await saved(page)).toBe("X");
 });
 
 async function singleHeadline(page: Page) {
-  await page.route("**/api/news", (route) =>
-    route.fulfill({ json: { items: [headline("new")], unavailable: [] } }),
+  await page.route("**/api/feed", (route) =>
+    route.fulfill({ json: ordered([headline("new")]) }),
   );
 }
 

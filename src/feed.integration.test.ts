@@ -90,7 +90,7 @@ test("direct requests use CORS without a referrer or credentials", async () => {
   );
 });
 
-test("accepts publisher media, rejects private origins, pixels, credentials and active content", () => {
+test("accepts publisher and CDN media, rejects private origins, pixels, credentials and active content", () => {
   const entries = [
     '<media:content url="/large.webp"/><media:thumbnail url="/thumb.jpg"/>',
     '<media:content medium="image" url="https://news.example.org/story.png"/>',
@@ -101,7 +101,17 @@ test("accepts publisher media, rejects private origins, pixels, credentials and 
       "https://u:p@feeds.example.org/x",
       "https://127.0.0.1/x",
       "https://feeds.example.org:8000/x",
-      "https://other.example.org/x",
+      "https://localhost/p",
+      "//printer.local/p",
+      "https://router.lan/p",
+      "https://169.254.169.254/p",
+      "https://metadata.google.internal/p",
+      "https://0x7f000001/p",
+      "https://[::ffff:127.0.0.1]/p",
+      "https://192.168.1.1/p",
+      "https://host/p",
+      "https://cdn.example.org/a b",
+      `https://cdn.example.org/${"a".repeat(2048)}`,
       "data:image/png,abc",
       "javascript:alert(1)",
     ].map((url) => `<media:thumbnail url="${url}"/>`),
@@ -119,14 +129,39 @@ test("accepts publisher media, rejects private origins, pixels, credentials and 
   expect(items.slice(4).every((i) => !i.thumbnailUrl)).toBe(true);
   expect(JSON.stringify(items)).not.toMatch(/evil|iframe|<img/);
 });
+test("preserves CDN image queries without retaining fragments or tiny trackers", () => {
+  const rss = `<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item><title>News</title><link>/post</link>
+    <media:thumbnail height="1px" url="https://tracker.example.org/pixel"/>
+    <media:content medium="image" url="https://cdn.example.org/photo?width=140&amp;sig=a%2Bb#foo"/>
+    </item></channel></rss>`;
+  expect(parseSubscription(rss, feed).items[0].thumbnailUrl).toBe(
+    "https://cdn.example.org/photo?width=140&sig=a%2Bb",
+  );
+});
 test("Atom image enclosures do not replace the article link or duplicate its summary", () => {
   const data = parseSubscription(
-    `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>New</title><link rel="enclosure" type="image/jpeg" href="/image"/><link href="/article"/><summary>short</summary><content type="html">&lt;p&gt;one&lt;/p&gt;&lt;p&gt;two&lt;/p&gt;</content></entry></feed>`,
+    `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>New</title><link rel="enclosure" type="image/jpeg" href="https://cdn.example.com/image"/><link href="/article"/><summary>short</summary><content type="html">&lt;p&gt;one&lt;/p&gt;&lt;p&gt;two&lt;/p&gt;</content></entry></feed>`,
     feed,
   );
   expect(data.items[0]).toMatchObject({
     url: "https://feeds.example.org/article",
-    thumbnailUrl: "https://feeds.example.org/image",
+    thumbnailUrl: "https://cdn.example.com/image",
     summary: "one\ntwo",
   });
+});
+
+test("only the original CBS feed inherits its IDs and language, any feed can use public CDN images", () => {
+  const url = "https://www.cbssports.com/rss/headlines/nba/";
+  const image = "https://sportshub.cbsistatic.com/photo.jpg";
+  const story = "https://www.cbssports.com/nba/news/1";
+  const xml = `<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item><title>Game</title><link>${story}#fragment</link><media:thumbnail url="${image}"/></item></channel></rss>`;
+  expect(parseSubscription(xml, url).items[0]).toMatchObject({
+    id: `cbs-sports-nba:${story}`,
+    thumbnailUrl: image,
+    language: "en",
+  });
+  const other = parseSubscription(xml, feed).items[0];
+  expect(other.id).toBe(`feed:${story}`);
+  expect(other.language).toBeUndefined();
+  expect(other.thumbnailUrl).toBe(image);
 });

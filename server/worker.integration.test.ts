@@ -1,272 +1,348 @@
-import { expect, test, vi } from "vitest";
-import worker from "./worker";
+import { readFileSync } from "node:fs";
+import { afterEach, expect, test, vi } from "vitest";
+import { cbsFeed } from "../src/feed";
+import { sources } from "./sources";
+import handler from "./worker";
 
-test("rejects unsupported methods without reaching upstream", async () => {
-  const upstream = vi.spyOn(globalThis, "fetch");
-  try {
-    const url = "https://app.example/api/news";
-    const write = await worker.fetch(new Request(url, { method: "POST" }));
-    expect(write.status).toBe(405);
-    expect(write.headers.get("allow")).toBe("GET");
-    expect(upstream).not.toHaveBeenCalled();
-  } finally {
-    upstream.mockRestore();
-  }
+const allow = { limit: async () => ({ success: true }) };
+const env = { FEED_RATE_LIMIT: allow, RELAY_RATE_LIMIT: allow };
+const serve = (req: Request) => handler.fetch(req, env);
+
+const origin = "https://reader.example.org";
+const feed = "https://feeds.example.org/news.xml";
+const path = `${origin}/api/feed`;
+const xml = `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>News</title><item><title>Story</title><link>https://feeds.example.org/1</link><description><![CDATA[<script>hidden</script><img src="https://metadata.google.internal/p"/><img src="https://cdn.example.net/photo.jpg"/><p>${"x".repeat(500)}</p>]]></description><content:encoded>PRIVATE BODY</content:encoded></item></channel></rss>`;
+const atom =
+  '<feed xmlns="http://www.w3.org/2005/Atom"><title>Posts</title><entry><title>New</title><link href="/post"/><summary>Summary</summary></entry></feed>';
+function request(
+  value: unknown = { feed },
+  headers: Record<string, string> = {},
+  url = path,
+) {
+  return new Request(url, {
+    method: "POST",
+    headers: {
+      Origin: origin,
+      "CF-Connecting-IP": "192.0.2.1",
+      "Sec-Fetch-Site": "same-origin",
+      "X-RSS-Relay": "1",
+      "Content-Type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(value),
+  });
+}
+const response = (data = xml, type = "application/rss+xml") =>
+  new Response(data, { headers: { "content-type": type } });
+function secure(r: Response) {
+  expect(r.headers.has("access-control-allow-origin")).toBe(false);
+  expect(r.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+  expect(r.headers.get("content-security-policy")).toContain("sandbox");
+  expect(r.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(r.headers.get("cache-control")).toContain("no-store");
+}
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
-test("rejects article IDs from an unknown source", async () => {
-  const encodedId = encodeURIComponent(
-    "guardian-nba:https://www.theguardian.com/sport/old-article",
+test("only accepts same-origin JSON POST from the reader, including on errors", async () => {
+  const get = vi.fn();
+  vi.stubGlobal("fetch", get);
+  for (const req of [
+    new Request(path),
+    new Request(path, { method: "OPTIONS" }),
+    new Request(`${origin}/api/articles/id`),
+    new Request(`${origin}/api/news`),
+    request({ feed }, { Origin: "null" }),
+    request({ feed }, { Origin: "https://other.example.org" }),
+    request({ feed }, { "Sec-Fetch-Site": "same-site" }),
+    request({ feed }, { "Sec-Fetch-Site": "cross-site" }),
+    request({ feed }, { "X-RSS-Relay": "" }),
+    request({ feed }, { "Content-Type": "text/plain" }),
+    request({ feed }, { "Content-Encoding": "gzip" }),
+    request({ feed }, { "Content-Length": "2049" }),
+    request({ feed }, {}, `${path}?url=ignored`),
+    request({ feed, url: feed }),
+    request(null),
+    request({ feed: "a".repeat(2049) }),
+  ]) {
+    const r = await serve(req);
+    secure(r);
+    expect(r.status).toBeGreaterThanOrEqual(400);
+    expect(await r.text()).toBe("");
+  }
+  expect(get).not.toHaveBeenCalled();
+});
+
+test("rejects non-public destinations, aliases, secret query strings and noncanonical input before GET", async () => {
+  const get = vi.fn();
+  vi.stubGlobal("fetch", get);
+  for (const url of [
+    `${origin}/feed`,
+    cbsFeed,
+    "file:///feed",
+    "http://example.org/",
+    "https://local/",
+    "https://metadata.google.internal/",
+    "https://127.1/",
+    "https://0177.0.0.1/",
+    "https://2130706433/",
+    "https://0x7f000001/",
+    "https://[::ffff:127.0.0.1]/",
+    "https://169.254.169.254/",
+    "https://10.0.0.1/",
+    "https://[::1]/",
+    "https://a.localhost/",
+    "https://printer.lan/",
+    "https://public.example.org:8080/",
+    "https://user:pass@example.org/",
+    `${feed}?token=secret`,
+    `${feed}#fragment`,
+    feed + "a".repeat(1024),
+  ]) {
+    expect((await serve(request({ feed: url }))).status, url).toBe(400);
+  }
+  expect(get).not.toHaveBeenCalled();
+});
+
+test("fetches the feed once, forwards no credentials, returns only normalized JSON excerpts and never follows links", async () => {
+  const get = vi
+    .fn()
+    .mockResolvedValueOnce(response())
+    .mockResolvedValueOnce(response(atom, "application/atom+xml"));
+  vi.stubGlobal("fetch", get);
+  const log = vi.spyOn(console, "warn");
+  const r = await serve(
+    request({ feed }, { Cookie: "private", Authorization: "Bearer private" }),
   );
-  const request = new Request(`https://app.example/api/articles/${encodedId}`);
-  const upstream = vi.spyOn(globalThis, "fetch");
-  try {
-    expect((await worker.fetch(request)).status).toBe(404);
-    expect(upstream).not.toHaveBeenCalled();
-  } finally {
-    upstream.mockRestore();
-  }
+  secure(r);
+  expect(r.status).toBe(200);
+  const body = await r.json();
+  expect(body.items[0]).toMatchObject({
+    title: "Story",
+    summary: `${"x".repeat(400)}…`,
+    thumbnailUrl: "https://cdn.example.net/photo.jpg",
+  });
+  expect(JSON.stringify(body)).not.toMatch(
+    /PRIVATE|hidden|<img|<script|rssContent/,
+  );
+  expect(get).toHaveBeenCalledExactlyOnceWith(feed, {
+    method: "GET",
+    headers: { Accept: expect.stringContaining("application/rss+xml") },
+    credentials: "omit",
+    redirect: "manual",
+    cache: "no-store",
+    signal: expect.any(AbortSignal),
+  });
+  const result = await serve(
+    request({ feed: "https://other.example.org/feed.atom" }),
+  );
+  expect((await result.json()).items[0]).toMatchObject({
+    id: "feed:https://other.example.org/post",
+    summary: "Summary",
+  });
+  expect(log).not.toHaveBeenCalled();
 });
 
-test("returns a bounded text excerpt and image URL without fetching the article or image", async () => {
-  const feedUrl = "https://basketballking.jp/news/world/nba/feed";
-  const articleUrl = "https://basketballking.jp/news/test-article";
-  const xml = `<?xml version="1.0"?>
-<!-- feed --><!-- metadata --><rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><item><title>Live RSS fixture</title><link>${articleUrl}</link><pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate><description><![CDATA[<script>evil()</script><p>RSS article</p><iframe>private</iframe><p>${"A".repeat(600)}END</p><img src="https://basketballking.jp/image.jpg">]]></description><content:encoded>FULL_CONTENT</content:encoded></item></channel></rss>`;
-  const upstream = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async (url) =>
-      String(url) === feedUrl
-        ? new Response(xml, {
-            headers: { "content-type": "application/rss+xml" },
-          })
-        : new Response(null, { status: 503 }),
-    );
-  try {
-    const list = await worker.fetch(
-      new Request("https://app.example/api/news"),
-    );
-    expect(upstream).toHaveBeenCalledTimes(5);
-    expect(upstream.mock.calls.map(([url]) => String(url))).not.toContain(
-      "https://www.theguardian.com/sport/nba/rss",
-    );
-    expect(list.status).toBe(200);
-    expect(list.headers.get("cache-control")).toBe("private, no-store");
-    const { items, unavailableIds } = await list.json();
-    expect(unavailableIds).toContain("basketballking-b-league");
-    expect(unavailableIds).not.toContain("basketballking-nba");
-    upstream.mockClear();
-    const selected = await worker.fetch(
-      new Request("https://app.example/api/news?sources=basketballking-nba"),
-    );
-    expect((await selected.json()).items).toEqual(items);
-    expect(upstream).toHaveBeenCalledExactlyOnceWith(
-      feedUrl,
-      expect.anything(),
-    );
-    expect(items).toHaveLength(1);
-    expect(items[0].url).toBe(articleUrl);
-    expect(items[0].summary).toMatch(/^RSS article\nA+…$/);
-    expect(items[0].summary.length).toBeLessThanOrEqual(401);
-    expect(items[0].thumbnailUrl).toBe("https://basketballking.jp/image.jpg");
-    expect(JSON.stringify(items)).not.toMatch(
-      /<img|<script|evil|private|END|FULL_CONTENT|rssContent/,
-    );
-    upstream.mockClear();
-    const article = await worker.fetch(
-      new Request(
-        `https://app.example/api/articles/${encodeURIComponent(items[0].id)}`,
-      ),
-    );
-    expect(article.status).toBe(404);
-    expect(upstream).not.toHaveBeenCalled();
-  } finally {
-    upstream.mockRestore();
+test("rejects HTTP refusals, redirects, HTML, DTD, partial and oversized or malformed feeds without returning upstream data", async () => {
+  const get = vi.fn();
+  vi.stubGlobal("fetch", get);
+  const log = vi.spyOn(console, "warn");
+  for (const bad of [
+    ...[401, 403, 406, 429, 500].map((status) => new Response(xml, { status })),
+    new Response(xml, {
+      status: 302,
+      headers: { location: "https://other.example.org/" },
+    }),
+    response(xml, "text/html"),
+    response(xml, "application/octet-stream"),
+    response("<html>not a feed</html>"),
+    response("<rss><channel/></rss>"),
+    response(`<!DOCTYPE rss>${xml}`),
+    response(xml.slice(0, -6)),
+    new Response(xml, {
+      headers: { "content-type": "text/xml", "content-range": "bytes 0-9/20" },
+    }),
+    new Response(xml, {
+      headers: { "content-type": "text/xml", "content-length": "1048577" },
+    }),
+    response(xml + " ".repeat(1048576)),
+    new Response(Uint8Array.of(255), {
+      headers: { "content-type": "text/xml" },
+    }),
+    new Error("private connection details"),
+  ]) {
+    get.mockReset();
+    if (bad instanceof Error) get.mockRejectedValueOnce(bad);
+    else get.mockResolvedValueOnce(bad);
+    const r = await serve(request());
+    expect(r.status).toBe(502);
+    secure(r);
+    expect(await r.text()).toBe("");
+    expect(get).toHaveBeenCalledTimes(1);
   }
+  expect(log).not.toHaveBeenCalled();
 });
 
-test("does not follow feed redirects in the Worker", async () => {
-  const upstream = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async () => {
-      return new Response("Redirect", {
-        status: 302,
-        headers: {
-          location: "https://elsewhere.example/feed",
-          "content-type": "application/rss+xml",
-        },
-      });
+test("preserves the domestic categories, article IDs, image and summary in the relay", async () => {
+  const get = vi.fn();
+  vi.stubGlobal("fetch", get);
+  for (const s of sources) {
+    const url = `${s.articleOrigin + s.articlePathPrefix}1`;
+    const item = `<item><category>Bリーグ</category><title>News</title><link>${url}</link><pubDate>Thu, 10 Dec 2026 03:00:00 GMT</pubDate><description><![CDATA[<img src="/thumb.jpg">Excerpt]]></description></item>`;
+    get.mockResolvedValueOnce(
+      response(`<rss><channel>${item}</channel></rss>`),
+    );
+    const data = await (await serve(request({ feed: s.feedUrl }))).json();
+    expect(data.items[0]).toMatchObject({
+      id: `${s.id}:${url}`,
+      summary: "Excerpt",
+      thumbnailUrl: `${s.articleOrigin}/thumb.jpg`,
     });
-  try {
-    const reply = await worker.fetch(
-      new Request("https://app.example/api/news"),
-    );
-    expect(reply.status).toBe(502);
-    expect(upstream).toHaveBeenCalled();
-    for (const [, init] of upstream.mock.calls)
-      expect(init?.redirect).toBe("manual");
-    expect(
-      upstream.mock.calls.some(([url]) =>
-        String(url).includes("elsewhere.example"),
-      ),
-    ).toBe(false);
-  } finally {
-    upstream.mockRestore();
   }
 });
 
-test("lists both leagues from the five active feeds only", async () => {
-  const feeds = new Map([
-    ["https://basketballking.jp/feed", "https://basketballking.jp/news/1"],
-    [
-      "https://basketballking.jp/news/world/nba/feed",
-      "https://basketballking.jp/news/2",
-    ],
-    [
-      "https://basket-count.com/category/b-league/feed",
-      "https://basket-count.com/article/detail/1",
-    ],
-    [
-      "https://basket-count.com/category/nba-nba/feed",
-      "https://basket-count.com/article/detail/2",
-    ],
-    [
-      "https://www.cbssports.com/rss/headlines/nba/",
-      "https://www.cbssports.com/nba/news/game/",
-    ],
-  ]);
-  const upstream = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async (url) => {
-      const link = feeds.get(String(url));
-      if (!link) throw new Error("Unexpected feed");
-      const category =
-        String(url) === "https://basketballking.jp/feed"
-          ? "<category>B.ONE</category>"
-          : "";
-      return new Response(
-        `<rss><channel><item><title>Game</title><link>${link}</link>${category}<pubDate>Wed, 09 Dec 2026 02:00:00 GMT</pubDate></item></channel></rss>`,
-        { headers: { "content-type": "application/rss+xml" } },
-      );
-    });
-  try {
-    const response = await worker.fetch(
-      new Request("https://app.example/api/news"),
-    );
-    expect(response.status).toBe(200);
-    const { items, unavailable } = await response.json();
-    expect(unavailable).toEqual([]);
-    expect(upstream.mock.calls.map(([url]) => String(url)).sort()).toEqual(
-      [...feeds.keys()].sort(),
-    );
-    expect(items.map((item: { league: string }) => item.league).sort()).toEqual(
-      ["Bリーグ", "Bリーグ", "NBA", "NBA", "NBA"],
-    );
-  } finally {
-    upstream.mockRestore();
-  }
-});
-
-test("never fetches an arbitrary URL, including with forged Access and same-origin headers", async () => {
-  const fetch = vi
-    .spyOn(globalThis, "fetch")
-    .mockRejectedValue(new Error("unexpected"));
-  try {
-    for (const path of [
-      "/api/feed",
-      "/api/news?url=https://feeds.example.org",
-      "/api/news?sources=https://feeds.example.org",
-      "/api/news?sources=basket-count,basket-count",
-      "/api/news?sources=basket-count&sources=basket-count",
-      "/api/articles/basket-count:https%3A%2F%2F127.0.0.1%2F",
-      `/api/news?after=${"a".repeat(8192)}`,
-    ]) {
-      const r = new Request(`https://app.example${path}`);
-      expect((await worker.fetch(r)).status).toBeGreaterThanOrEqual(400);
-    }
-    for (const url of [
-      "https://feeds.example.org/feed",
-      "https://169.254.169.254/",
-      "https://[::1]/",
-      "https://metadata.google.internal/",
-    ]) {
-      const r = new Request("https://app.example/api/feed", {
-        headers: {
-          "Sec-Fetch-Site": "same-origin",
-          "X-Feed-URL": url,
-          "Cf-Access-Jwt-Assertion": "fixture",
-        },
-      });
-      expect((await worker.fetch(Object.assign(r, { cf: {} }))).status).toBe(
-        403,
-      );
-    }
-    expect(
-      (
-        await worker.fetch(
-          new Request("https://app.example/api/news", {
-            headers: { "Sec-Fetch-Site": "cross-site" },
-          }),
-        )
-      ).status,
-    ).toBe(403);
-    expect(fetch).not.toHaveBeenCalled();
-  } finally {
-    fetch.mockRestore();
-  }
-});
-
-test("counts each fixed upstream, caps concurrency and rolls the minute budget forward after failures", async () => {
+test("limits concurrent requests to six and releases slots after failures", async () => {
   vi.resetModules();
-  const isolated = (await import("./worker")).default;
-  vi.useFakeTimers({ toFake: ["Date"] });
-  const upstream = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async () => new Response(null, { status: 530 }));
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const request = () =>
-    isolated.fetch(
-      new Request("https://app.example/api/news", {
-        headers: {
-          Cookie: "dummy",
-          Authorization: "dummy",
-          "Cf-Access-Jwt-Assertion": "fixture",
+  const { default: isolated } = await import("./worker");
+  vi.useFakeTimers();
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const get = vi.fn(async () => {
+    await gate;
+    return new Response(null, { status: 503 });
+  });
+  vi.stubGlobal("fetch", get);
+  const six = Array.from({ length: 6 }, () => isolated.fetch(request(), env));
+  expect((await isolated.fetch(request(), env)).status).toBe(429);
+  release();
+  await Promise.all(six);
+  expect(get).toHaveBeenCalledTimes(6);
+  expect((await isolated.fetch(request(), env)).status).toBe(502);
+});
+
+test("never contacts the feed if the client IP or either counter is unavailable", async () => {
+  const get = vi.fn();
+  vi.stubGlobal("fetch", get);
+  const noIp = request();
+  noIp.headers.delete("CF-Connecting-IP");
+  expect((await serve(noIp)).status).toBe(429);
+  for (const key of Object.keys(env)) {
+    for (const invalid of [
+      undefined,
+      {
+        limit: async () => {
+          throw new Error("unavailable");
         },
-      }),
-    );
-  try {
-    for (let i = 0; i < 31; i++) {
-      const bad = new Request("https://app.example/api/news?sources=unknown");
-      expect((await isolated.fetch(bad)).status).toBe(400);
+      },
+      { limit: async () => ({ success: "yes" }) },
+    ]) {
+      const r = await handler.fetch(request(), { ...env, [key]: invalid });
+      secure(r);
+      expect([429, 502]).toContain(r.status);
+      expect(await r.text()).toBe("");
     }
-    expect(upstream).not.toHaveBeenCalled();
-    const first = request();
-    expect((await request()).status).toBe(429);
-    expect((await first).status).toBe(502);
-    expect(upstream).toHaveBeenCalledTimes(5);
-    for (const [url, init] of upstream.mock.calls) {
-      expect(String(url)).toMatch(
-        /^https:\/\/(basketballking\.jp|basket-count\.com|www\.cbssports\.com)\//,
-      );
-      expect(init).toMatchObject({
-        method: "GET",
-        credentials: "omit",
-        redirect: "manual",
-        signal: expect.any(AbortSignal),
-      });
-      expect(Object.keys(init?.headers ?? {})).toEqual(["Accept"]);
-    }
-    for (let i = 0; i < 5; i++) expect((await request()).status).toBe(502);
-    const limited = await request();
+  }
+  expect(get).not.toHaveBeenCalled();
+});
+
+test("three batches of 20 per IP fit, then the IP and location budgets block further GETs", async () => {
+  const config = JSON.parse(
+    readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"),
+  );
+  const limits = [...config.ratelimits, ...config.previews.ratelimits];
+  expect(new Set(limits.map((l) => l.namespace_id)).size).toBe(4);
+  expect(config.compatibility_flags).toContain("global_fetch_strictly_public");
+  function counter(name: string) {
+    const { period, limit } = config.ratelimits.find(
+      (l: { name: string }) => l.name === name,
+    ).simple;
+    expect(period).toBe(60);
+    const counts = new Map<string, number>();
+    return {
+      limit: async ({ key }: { key: string }) => {
+        const n = (counts.get(key) ?? 0) + 1;
+        counts.set(key, n);
+        return { success: n <= limit };
+      },
+    };
+  }
+  const bindings = {
+    FEED_RATE_LIMIT: counter("FEED_RATE_LIMIT"),
+    RELAY_RATE_LIMIT: counter("RELAY_RATE_LIMIT"),
+  };
+  const get = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", get);
+  const attempt = (ip: string) =>
+    handler.fetch(request({ feed }, { "CF-Connecting-IP": ip }), bindings);
+  for (const ip of ["192.0.2.1", "192.0.2.2"]) {
+    for (let i = 0; i < 60; i++) expect((await attempt(ip)).status).toBe(502);
+    const limited = await attempt(ip);
     expect(limited.status).toBe(429);
     expect(limited.headers.get("Retry-After")).toBe("60");
-    expect(upstream).toHaveBeenCalledTimes(30);
-    vi.setSystemTime(Date.now() + 60_001);
-    expect((await request()).status).toBe(502);
-    expect(upstream).toHaveBeenCalledTimes(35);
-  } finally {
-    vi.useRealTimers();
-    upstream.mockRestore();
-    warn.mockRestore();
+    secure(limited);
   }
+  expect((await attempt("192.0.2.3")).status).toBe(429);
+  expect(get).toHaveBeenCalledTimes(120);
+});
+
+test("a stalled POST body is cancelled before any GET", async () => {
+  const abort = new AbortController();
+  const get = vi.fn();
+  vi.stubGlobal("fetch", get);
+  const init: RequestInit & { duplex: "half" } = {
+    method: "POST",
+    headers: request().headers,
+    body: new ReadableStream(),
+    duplex: "half",
+    signal: abort.signal,
+  };
+  const pending = serve(new Request(path, init));
+  abort.abort();
+  expect((await pending).status).toBe(400);
+  expect(get).not.toHaveBeenCalled();
+});
+
+test("aborts an upstream timeout without retrying", async () => {
+  vi.resetModules();
+  const { default: isolated } = await import("./worker");
+  const abort = new AbortController();
+  const timer = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation((ms) =>
+      ms === 8000 ? abort.signal : new AbortController().signal,
+    );
+  const get = vi.fn(async (_url, init) => {
+    abort.abort();
+    init.signal.throwIfAborted();
+  });
+  vi.stubGlobal("fetch", get);
+  const r = await isolated.fetch(request(), env);
+  expect(timer).toHaveBeenCalledWith(8000);
+  expect(r.status).toBe(502);
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+test("accepts Atom labelled as RDF XML but does not relay a general RDF document", async () => {
+  const mime = "application/rdf+xml; charset=UTF-8";
+  const get = vi
+    .fn()
+    .mockResolvedValueOnce(response(atom, mime))
+    .mockResolvedValueOnce(
+      response(
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>',
+        mime,
+      ),
+    );
+  vi.stubGlobal("fetch", get);
+  const r = await serve(
+    request({ feed: "https://league.example.org/news.rdf" }),
+  );
+  expect(r.status).toBe(200);
+  expect((await r.json()).items[0].title).toBe("New");
+  expect((await serve(request())).status).toBe(502);
 });

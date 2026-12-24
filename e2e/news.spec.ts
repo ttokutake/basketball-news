@@ -1,14 +1,20 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { ARTICLE_TTL, type Headline } from "../src/news";
-import { withSavedFeeds } from "./subscriptions";
+import type { Headline } from "../src/news";
+import {
+  ordered,
+  savedFeeds,
+  thumbnail,
+  withSavedFeeds,
+} from "./subscriptions";
 
 const fixtures: Headline[] = [
   {
     id: "demo-nba",
-    league: "NBA",
-    thumbnailUrl: "/images/demo-basketball.png",
+    summary: "チームは残り時間を守り切った。",
+    league: "NBA" as const,
+    thumbnailUrl: "/images/test.svg",
     title: "若手ガードが終盤に連続得点",
     publisher: "NBAサンプル",
     publishedAt: "2026-12-09T02:00:00Z",
@@ -17,7 +23,7 @@ const fixtures: Headline[] = [
   {
     id: "demo-b",
     league: "Bリーグ",
-    thumbnailUrl: "/images/demo-basketball.png",
+    thumbnailUrl: "/images/test.svg",
     title: "ホームチームが延長戦を制す",
     publisher: "Bリーグサンプル",
     publishedAt: "2026-12-09T01:00:00Z",
@@ -26,21 +32,11 @@ const fixtures: Headline[] = [
 ];
 
 test.beforeEach(async ({ page }) => {
-  await withSavedFeeds(page);
-  await page.route("**/api/news", (route) =>
-    route.fulfill({ json: { items: fixtures, unavailable: [] } }),
+  await withSavedFeeds(page, savedFeeds.slice(0, 1));
+  await page.route("**/api/feed", (route) =>
+    route.fulfill({ json: { items: fixtures, title: "News" } }),
   );
-  await page.route("**/api/articles/demo-nba", (route) =>
-    route.fulfill({
-      json: {
-        rssContent: "<p>チームは残り時間を守り切った。</p>",
-        image: {
-          url: "/images/demo-basketball.png",
-          alt: "屋内コートでゴールに向かうバスケットボールのイメージ",
-        },
-      },
-    }),
-  );
+  await page.route("**/images/test.svg*", (route) => route.fulfill(thumbnail));
 });
 
 test("Wrangler points to the tested Worker and built site", () => {
@@ -51,14 +47,13 @@ test("Wrangler points to the tested Worker and built site", () => {
   );
 });
 
-test("opens and refreshes an in-app article at mobile width", async ({
+test("opens in-app articles without further upstream requests at mobile width", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   let articleRequests = 0;
-  await page.route("**/api/articles/demo-nba", async (route) => {
-    articleRequests++;
-    await route.fallback();
+  page.on("request", (r) => {
+    if (r.url().includes("/api/articles/")) articleRequests++;
   });
   await page.goto("/");
   const nba = page.getByRole("button", { name: "若手ガードが終盤に連続得点" });
@@ -79,9 +74,7 @@ test("opens and refreshes an in-app article at mobile width", async ({
   await expect(page.getByRole("navigation", { name: "リーグ" })).toHaveCount(0);
   await nba.click();
   await expect(page.getByRole("button", { name: "一覧に戻る" })).toHaveCount(0);
-  const image = page.getByRole("img", {
-    name: "屋内コートでゴールに向かうバスケットボールのイメージ",
-  });
+  const image = page.locator("article img");
   await expect(image).toBeVisible();
   await expect
     .poll(() =>
@@ -95,76 +88,30 @@ test("opens and refreshes an in-app article at mobile width", async ({
   await page.goBack();
   await nba.click();
   await expect(page.getByText("チームは残り時間を守り切った。")).toBeVisible();
-  expect(articleRequests).toBe(1);
-
-  await page.evaluate((ttl) => {
-    const key = "rss-feed-reader:v9:/api/articles/demo-nba";
-    const value = JSON.parse(sessionStorage.getItem(key) ?? "{}");
-    sessionStorage.setItem(
-      key,
-      JSON.stringify({ ...value, savedAt: Date.now() - ttl }),
-    );
-  }, ARTICLE_TTL);
-  await page.goBack();
-  const refreshed = page.waitForResponse("**/api/articles/demo-nba");
-  await nba.click();
-  await refreshed;
-  expect(articleRequests).toBe(2);
+  expect(articleRequests).toBe(0);
 });
 
-test("keeps a cached article visible when refresh fails", async ({ page }) => {
+test("keeps a cached list visible when a refresh fails", async ({ page }) => {
   await page.goto("/");
   const title = page.getByRole("button", {
     name: "若手ガードが終盤に連続得点",
   });
-  const body = page.getByText("チームは残り時間を守り切った。");
-  await title.click();
-  await expect(body).toBeVisible();
-  await page.goBack();
-
-  await page.evaluate(() => {
-    const key = "rss-feed-reader:v9:/api/articles/demo-nba";
-    const cached = JSON.parse(sessionStorage.getItem(key) ?? "{}");
-    sessionStorage.setItem(key, JSON.stringify({ ...cached, savedAt: 0 }));
-  });
-  await page.route("**/api/articles/demo-nba", (route) =>
-    route.fulfill({ status: 502 }),
-  );
-  await title.click();
+  await expect(title).toBeVisible();
+  await page.route("**/api/feed", (route) => route.fulfill({ status: 502 }));
+  await page.reload();
   await expect(page.getByRole("button", { name: "再試行" })).toBeVisible();
-  await expect(body).toBeVisible();
+  await title.click();
+  await expect(page.getByText("チームは残り時間を守り切った。")).toBeVisible();
 });
 
-test("renders RSS content as text without embedded elements", async ({
-  page,
-}) => {
-  await page.route("**/api/articles/demo-nba", (route) =>
-    route.fulfill({
-      json: {
-        rssContent:
-          "<p>前半は接戦でした。</p><script>throw new Error('must not run')</script><p>後半は逆転しました。</p>",
-        author: "配信元の記者",
-      },
-    }),
-  );
-  await page.goto("/");
-  await page
-    .getByRole("button", { name: "若手ガードが終盤に連続得点" })
-    .click();
-  await expect(page.getByText("前半は接戦でした。")).toBeVisible();
-  await expect(page.getByText("後半は逆転しました。")).toBeVisible();
-  await expect(page.getByText("配信元の記者")).toBeVisible();
-  await expect(page.locator("article script")).toHaveCount(0);
-});
-
-test("downloads only visible thumbnails and always shows an article image", async ({
+test("downloads only visible thumbnails and uses placeholders for missing images", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 360 });
   const imageRequests: string[] = [];
   const first = {
     id: "demo-nba",
-    league: "NBA",
+    league: "NBA" as const,
     title: "記事 1",
     publisher: "サンプル",
     publishedAt: "2026-12-09T02:00:00Z",
@@ -174,37 +121,25 @@ test("downloads only visible thumbnails and always shows an article image", asyn
     ...first,
     id: index === 0 ? first.id : `item-${index}`,
     title: `記事 ${index + 1}`,
+    url: `https://example.org/${index}`,
     thumbnailUrl:
       index === 1
         ? undefined
         : index === 2
           ? "/bad-image.png"
-          : `/images/demo-basketball.png?index=${index}`,
+          : `/images/test.svg?index=${index}`,
   }));
-  await page.route("**/api/news", (route) =>
-    route.fulfill({
-      json: { unavailable: [], items: items.slice(0, 20), nextCursor: "next" },
-    }),
-  );
   let nextRequests = 0;
-  await page.route("**/api/news?after=next", (route) => {
+  await page.route("**/api/feed", (route) => {
     nextRequests++;
-    return route.fulfill({ json: { unavailable: [], items: items.slice(20) } });
+    return route.fulfill({ json: ordered(items) });
   });
-  await page.route("**/images/demo-basketball.png?index=*", (route) => {
+  await page.route("**/images/test.svg?index=*", (route) => {
     imageRequests.push(
       new URL(route.request().url()).searchParams.get("index") ?? "",
     );
-    return route.continue();
+    return route.fallback();
   });
-  await page.route("**/api/articles/demo-nba", (route) =>
-    route.fulfill({
-      json: {
-        paragraphs: ["本文"],
-        image: { url: "/bad-image.png", alt: "壊れた画像" },
-      },
-    }),
-  );
   await page.route("**/bad-image.png", (route) => route.abort());
   await page.goto("/");
   await expect.poll(() => imageRequests.includes("0")).toBe(true);
@@ -212,17 +147,12 @@ test("downloads only visible thumbnails and always shows an article image", asyn
     const image = page
       .getByRole("button", { name: title, exact: true })
       .locator("img");
-    await expect(image).toHaveAttribute("src", "/images/demo-basketball.png");
-    await expect
-      .poll(() =>
-        image.evaluate((node) => (node as HTMLImageElement).naturalWidth),
-      )
-      .toBeGreaterThan(0);
+    await expect(image).toHaveCount(0);
   }
   const last = page.getByRole("button", { name: "記事 32" });
   await expect(page.locator(".headlines li")).toHaveCount(20);
   await expect(last).toHaveCount(0);
-  expect(nextRequests).toBe(0);
+  expect(nextRequests).toBe(1);
   await page.locator(".news-page-marker").scrollIntoViewIfNeeded();
   await expect(page.locator(".headlines li")).toHaveCount(32);
   expect(nextRequests).toBe(1);
@@ -231,15 +161,7 @@ test("downloads only visible thumbnails and always shows an article image", asyn
   await last.scrollIntoViewIfNeeded();
   await expect.poll(() => imageRequests.includes("31")).toBe(true);
   await page.getByRole("button", { name: "記事 1", exact: true }).click();
-  const fallback = page.getByRole("img", {
-    name: "バスケットボールのイメージ画像",
-  });
-  await expect(fallback).toBeVisible();
-  await expect
-    .poll(() =>
-      fallback.evaluate((image) => (image as HTMLImageElement).naturalWidth),
-    )
-    .toBeGreaterThan(0);
+  await expect(page.locator("article img")).toBeVisible();
 });
 
 const touchTest = test.extend({ hasTouch: true });
@@ -286,28 +208,25 @@ touchTest(
       publishedAt: "2026-12-09T02:00:00Z",
       url: "https://example.com/nba",
     };
-    await page.route("**/api/news", (route) =>
+    await page.route("**/api/feed", (route) =>
       route.fulfill({
         json: {
-          unavailable: [],
+          title: "News",
           items: [
-            { ...item, league: "NBA", language: "en" },
+            {
+              ...item,
+              league: "NBA" as const,
+              language: "en" as const,
+              summary:
+                "They took the lead in the fourth quarter.\nThe next game is on Tuesday.",
+            },
             {
               ...item,
               id: "demo-b",
+              url: "https://example.org/b",
               league: "Bリーグ",
               title: "国内リーグの試合結果",
             },
-          ],
-        },
-      }),
-    );
-    await page.route("**/api/articles/demo-nba", (route) =>
-      route.fulfill({
-        json: {
-          paragraphs: [
-            "They took the lead in the fourth quarter.",
-            "The next game is on Tuesday.",
           ],
         },
       }),
@@ -407,14 +326,14 @@ test("uses an installed translator automatically and keeps the publisher link se
   const item = {
     id: "demo-nba",
     title: "Home win",
-    league: "NBA",
-    language: "en",
+    league: "NBA" as const,
+    language: "en" as const,
     publisher: "Example",
     publishedAt: "2026-12-09T02:00:00Z",
     url: "https://example.com/nba",
   };
-  await page.route("**/api/news", (route) =>
-    route.fulfill({ json: { items: [item], unavailable: [] } }),
+  await page.route("**/api/feed", (route) =>
+    route.fulfill({ json: { items: [item], title: "News" } }),
   );
   await page.goto("/");
   await expect(
@@ -462,20 +381,22 @@ test("model download keeps the article readable, focused and scrollable", async 
   const item = {
     id: "demo-nba",
     title: "Home win",
-    language: "en",
-    league: "NBA",
+    language: "en" as const,
+    league: "NBA" as const,
     publisher: "Example",
     publishedAt: "2026-12-09T02:00:00Z",
     url: "https://example.com/nba",
   };
-  await page.route("**/api/news", (route) =>
-    route.fulfill({ json: { items: [item], unavailable: [] } }),
-  );
-  await page.route("**/api/articles/demo-nba", (route) =>
+  await page.route("**/api/feed", (route) =>
     route.fulfill({
-      json: {
-        paragraphs: Array.from({ length: 30 }, (_, i) => `Paragraph ${i}`),
-      },
+      json: ordered([
+        {
+          ...item,
+          summary: Array.from({ length: 30 }, (_, i) => `Paragraph ${i}`).join(
+            "\n",
+          ),
+        },
+      ]),
     }),
   );
   await page.goto("/");
