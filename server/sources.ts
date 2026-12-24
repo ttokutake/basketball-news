@@ -1,6 +1,6 @@
 import type { Source } from "./rss";
 
-// Fixed feed sources for local development and the Worker.
+// Legacy article IDs, categories and display names only. Not a relay allowlist.
 export const sources: readonly Source[] = [
   {
     id: "basketballking-b-league",
@@ -38,15 +38,5 @@ export const sources: readonly Source[] = [
     articleOrigin: "https://basket-count.com",
     articlePathPrefix: "/article/detail/",
     imageOrigins: ["https://basket-count.com"],
-  },
-  {
-    id: "cbs-sports-nba",
-    language: "en",
-    league: "NBA",
-    publisher: "CBS Sports",
-    feedUrl: "https://www.cbssports.com/rss/headlines/nba/",
-    articleOrigin: "https://www.cbssports.com",
-    articlePathPrefix: "/nba/news/",
-    imageOrigins: ["https://sportshub.cbsistatic.com"],
   },
 ];

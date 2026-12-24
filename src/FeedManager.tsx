@@ -129,7 +129,7 @@ export function FeedManager({
           {busy ? "処理中…" : "登録"}
         </button>
         <p>
-          ブラウザで直接読める公開RSS・Atomに対応しています。購読先はこのブラウザに保存します。
+          公開RSS・Atom専用です。直接通信できない場合、URLをこのサイトに送って中継します。秘密のURLは入力しないでください。
         </p>
       </form>
       {notice && <p role="status">{notice}</p>}

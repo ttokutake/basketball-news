@@ -1,44 +1,107 @@
-import { listNews } from "./rss-api.ts";
+import {
+  accept,
+  boundedText,
+  cbsFeed,
+  decodeFeed,
+  feedUrl,
+} from "../src/feed.ts";
 
-// Only the fixed feeds in sources.ts are fetched here. Bound upstream work
-// per isolate, including failed requests. This is not a global quota.
+const headers = {
+  "Cache-Control": "private, no-store",
+  "Content-Security-Policy": "sandbox; default-src 'none'",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "X-Content-Type-Options": "nosniff",
+};
+const requestLimit = 2048;
+const reject = (status: number) => new Response(null, { status, headers });
+
+// Cloudflare's global fetch blocks private DNS targets when connecting.
+// The local server supplies a separate, DNS-pinned HTTPS transport.
+async function upstream(url: URL, signal: AbortSignal) {
+  return fetch(url.href, {
+    method: "GET",
+    redirect: "manual",
+    cache: "no-store",
+    credentials: "omit",
+    headers: { Accept: accept },
+    signal,
+  });
+}
+
 let active = 0;
 let starts: number[] = [];
 
-async function limited(cost: number, run: () => Promise<Response>) {
-  const now = Date.now();
-  starts = starts.filter((start) => now - start < 60_000);
-  if (active + cost > 6 || starts.length + cost > 30)
+export async function relay(request: Request, get = upstream) {
+  const url = new URL(request.url);
+  if (url.pathname !== "/api/feed") return reject(404);
+  if (request.method !== "POST")
     return new Response(null, {
-      status: 429,
-      headers: { "Retry-After": "60", "Cache-Control": "no-store" },
+      status: 405,
+      headers: { ...headers, Allow: "POST" },
     });
-  active += cost;
-  for (let i = 0; i < cost; i++) starts.push(now);
+  if (url.search || url.hash) return reject(400);
+  if (
+    request.headers.get("Origin") !== url.origin ||
+    request.headers.get("Sec-Fetch-Site") !== "same-origin" ||
+    request.headers.get("X-RSS-Relay") !== "1"
+  )
+    return reject(403);
+  if (
+    request.headers.get("Content-Type") !== "application/json" ||
+    request.headers.has("Content-Encoding") ||
+    !request.body
+  )
+    return reject(415);
+  if (Number(request.headers.get("Content-Length")) > requestLimit)
+    return reject(413);
+  if (active >= 6) return reject(429);
+  active++;
   try {
-    return await run();
+    let target: URL;
+    try {
+      const input = JSON.parse(
+        await boundedText(
+          request.body,
+          requestLimit,
+          AbortSignal.any([request.signal, AbortSignal.timeout(3000)]),
+        ),
+      );
+      if (typeof input?.feed !== "string" || Object.keys(input).length !== 1)
+        return reject(400);
+      const canonical = feedUrl(input.feed);
+      target = new URL(canonical);
+      if (
+        canonical !== input.feed ||
+        target.hostname === url.hostname.replace(/\.$/, "") ||
+        target.hostname.endsWith(".example") ||
+        canonical === cbsFeed
+      )
+        return reject(400);
+    } catch {
+      return reject(400);
+    }
+    // Per-isolate budget, including upstream failures. Never store feed URLs.
+    const now = Date.now();
+    starts = starts.filter((start) => now - start < 60000);
+    if (starts.length >= 30)
+      return new Response(null, {
+        status: 429,
+        headers: { ...headers, "Retry-After": "60" },
+      });
+    starts.push(now);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
+    const response = await get(target, signal);
+    const data = await decodeFeed(response, target.href, true);
+    return Response.json(data, { headers });
+  } catch {
+    return reject(502);
   } finally {
-    active -= cost;
+    active--;
   }
 }
 
 export default {
-  async fetch(request: Request) {
-    if (request.method !== "GET")
-      return new Response(null, { status: 405, headers: { Allow: "GET" } });
-    const site = request.headers.get("sec-fetch-site");
-    if (
-      (site && site !== "same-origin" && site !== "none") ||
-      request.headers.has("X-Feed-URL")
-    )
-      return new Response(null, { status: 403 });
-    if (request.url.length > 8192) return new Response(null, { status: 414 });
-    const { pathname, searchParams } = new URL(request.url);
-    if (pathname !== "/api/news") return new Response(null, { status: 404 });
-    const after = searchParams.get("after") ?? undefined;
-    const selection = searchParams.get("sources") ?? undefined;
-    if (searchParams.size && (searchParams.size !== 1 || !(after || selection)))
-      return new Response(null, { status: 400 });
-    return listNews(after, selection, { limit: limited });
+  fetch(request: Request) {
+    return relay(request);
   },
 };

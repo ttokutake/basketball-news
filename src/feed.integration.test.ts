@@ -130,3 +130,19 @@ test("Atom image enclosures do not replace the article link or duplicate its sum
     summary: "one\ntwo",
   });
 });
+
+test("only the original CBS feed inherits its article IDs, English and image CDN", () => {
+  const url = "https://www.cbssports.com/rss/headlines/nba/";
+  const image = "https://sportshub.cbsistatic.com/photo.jpg";
+  const story = "https://www.cbssports.com/nba/news/1";
+  const xml = `<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item><title>Game</title><link>${story}#fragment</link><media:thumbnail url="${image}"/></item></channel></rss>`;
+  expect(parseSubscription(xml, url).items[0]).toMatchObject({
+    id: `cbs-sports-nba:${story}`,
+    thumbnailUrl: image,
+    language: "en",
+  });
+  const other = parseSubscription(xml, feed).items[0];
+  expect(other.id).toBe(`feed:${story}`);
+  expect(other.language).toBeUndefined();
+  expect(other.thumbnailUrl).toBeUndefined();
+});

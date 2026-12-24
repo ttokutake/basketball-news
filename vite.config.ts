@@ -1,36 +1,37 @@
+import { Readable } from "node:stream";
 import react from "@vitejs/plugin-react";
 import type { Connect, Plugin } from "vite";
 import { defineConfig } from "vitest/config";
-import { rssApi } from "./server/rss-api.ts";
+import { fetchPublic } from "./server/local-upstream.ts";
+import { relay } from "./server/worker.ts";
 
+// Keep Vite from answering preflight requests on behalf of the relay.
 const serveApi: Connect.NextHandleFunction = (request, response, next) => {
-  if (!request.url?.startsWith("/api/") || request.method !== "GET")
-    return next();
-  const url = new URL(request.url, "http://localhost");
+  if (!request.url?.startsWith("/api/")) return next();
+  const host = request.headers.host ?? "";
   if (
-    !["127.0.0.1", "localhost", "[::1]"].includes(
-      request.headers.host?.split(/:(?=\d+$)/)[0] ?? "",
-    ) ||
+    !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host) ||
     !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
       request.socket.remoteAddress ?? "",
     )
   ) {
-    response.statusCode = 403;
-    response.end();
+    response.writeHead(403).end();
     return;
   }
-  void rssApi(
-    url.pathname,
-    url.searchParams.get("after") ?? undefined,
-    url.searchParams.get("sources") ?? undefined,
-  )
+  const init: RequestInit & { duplex?: "half" } = {
+    method: request.method,
+    headers: request.headers as Record<string, string>,
+  };
+  if (request.method === "POST") {
+    init.body = Readable.toWeb(request) as ReadableStream<Uint8Array>;
+    init.duplex = "half";
+  }
+  void relay(new Request(`http://${host}${request.url}`, init), fetchPublic)
     .then(async (result) => {
-      response.statusCode = result.status;
-      const contentType = result.headers.get("content-type");
-      if (contentType) response.setHeader("Content-Type", contentType);
+      response.writeHead(result.status, Object.fromEntries(result.headers));
       response.end(await result.text());
     })
-    .catch(next);
+    .catch(() => response.end());
 };
 
 const newsApi: Plugin = {
@@ -44,8 +45,8 @@ const newsApi: Plugin = {
 };
 
 export default defineConfig({
-  server: { host: "127.0.0.1" },
-  preview: { host: "127.0.0.1" },
+  server: { host: "127.0.0.1", cors: false },
+  preview: { host: "127.0.0.1", cors: false },
   plugins: [react(), newsApi],
   test: {
     coverage: {

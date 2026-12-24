@@ -1,6 +1,12 @@
 import { pageNews } from "../server/news-page";
-import { sources } from "../server/sources";
-import { type FeedResult, feedUrl, readFeed } from "./feed";
+
+import {
+  BrowserNetworkError,
+  cbsFeed,
+  type FeedResult,
+  feedUrl,
+  readFeed,
+} from "./feed";
 import { NEWS_TTL, type News } from "./news";
 
 export type Subscription = { url: string; title: string };
@@ -36,8 +42,6 @@ export function subscriptions(): Subscription[] {
 const recent = new Map<string, { time: number; result: FeedResult }>();
 
 export async function subscribe(url: string) {
-  const known = sources.find((s) => s.feedUrl === url);
-  if (known) return { url, title: `${known.publisher} · ${known.league}` };
   const { title } = await loadFeed(url, true);
   return { url, title };
 }
@@ -46,7 +50,33 @@ async function loadFeed(url: string, refresh = false) {
   const saved = recent.get(url);
   if (!refresh && saved && Date.now() - saved.time < NEWS_TTL)
     return saved.result;
-  const result = await readFeed(url);
+  recent.delete(url);
+  const result = await readFeed(url).catch(
+    async (error): Promise<FeedResult> => {
+      // The browser cannot distinguish CORS from some connection failures.
+      // Never relay a readable HTTP denial, invalid XML, timeout or offline request.
+      if (
+        !(error instanceof BrowserNetworkError) ||
+        url === cbsFeed ||
+        globalThis.navigator?.onLine === false
+      )
+        throw error;
+      const response = await fetch("/api/feed", {
+        method: "POST",
+        mode: "same-origin",
+        credentials: "omit",
+        redirect: "error",
+        referrerPolicy: "origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-RSS-Relay": "1" },
+        body: JSON.stringify({ feed: url }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (response.status !== 200 || response.redirected)
+        throw new Error("Unavailable");
+      return response.json();
+    },
+  );
   if (recent.size >= maxFeeds)
     recent.delete(recent.keys().next().value as string);
   recent.set(url, { result, time: Date.now() });
@@ -54,36 +84,12 @@ async function loadFeed(url: string, refresh = false) {
 }
 
 async function combined(feeds: Subscription[], retry: boolean): Promise<News> {
-  const selected = sources.filter((s) =>
-    feeds.some((f) => f.url === s.feedUrl),
-  );
-  const others = feeds.filter(
-    (f) => !selected.some((s) => s.feedUrl === f.url),
-  );
   const items: News["items"] = [];
   const unavailable: string[] = [];
-  async function loadSources() {
-    if (!selected.length) return;
-    try {
-      const ids = selected.map((s) => s.id).join(",");
-      const response = await fetch(`/api/news?sources=${ids}`, {
-        cache: "no-store",
-      });
-      if (!response.ok) throw new Error("Unavailable");
-      const data: News = await response.json();
-      items.push(...data.items);
-      for (const id of data.unavailableIds ?? []) {
-        const source = selected.find((s) => s.id === id);
-        if (source) unavailable.push(source.feedUrl);
-      }
-    } catch {
-      unavailable.push(...selected.map((s) => s.feedUrl));
-    }
-  }
   let index = 0;
   async function next() {
-    while (index < others.length) {
-      const feed = others[index++];
+    while (index < feeds.length) {
+      const feed = feeds[index++];
       try {
         items.push(...(await loadFeed(feed.url, retry)).items);
       } catch {
@@ -91,24 +97,18 @@ async function combined(feeds: Subscription[], retry: boolean): Promise<News> {
       }
     }
   }
-  await Promise.all([loadSources(), next(), next(), next()]);
+  await Promise.all([next(), next(), next()]);
   if (unavailable.length === feeds.length) throw new Error("Feeds unavailable");
   return { items, unavailable };
 }
 
 export function createReader(feeds: Subscription[]) {
-  // Preserve existing cache keys, cursors and article IDs for the original set.
   const urls = feeds.map((f) => f.url).sort();
-  if (
-    feeds.length === sources.length &&
-    sources.every((s) => urls.includes(s.feedUrl))
-  )
-    return;
   let snapshot: Promise<News> | undefined;
   return {
     key: JSON.stringify(urls),
     async load(after?: string, retry = false) {
-      if (!after || !snapshot) snapshot = combined(feeds, retry);
+      if (!after || !snapshot || retry) snapshot = combined(feeds, retry);
       const { items, unavailable } = await snapshot;
       return pageNews(items, unavailable, after);
     },
