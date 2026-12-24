@@ -54,6 +54,12 @@ export function FeedManager({
     return true;
   }
 
+  // The native close event can arrive after the next deletion starts.
+  function closeDialog() {
+    setPending(undefined);
+    dialog.current?.close();
+  }
+
   function remove(feed: Subscription) {
     if (!save(feeds.filter((f) => f.url !== feed.url))) {
       setRemoveError(true);
@@ -62,7 +68,7 @@ export function FeedManager({
     const index = sorted.indexOf(feed);
     const rows = list.current?.children;
     const neighbor = rows?.item(index + 1) ?? rows?.item(index - 1);
-    dialog.current?.close();
+    closeDialog();
     (neighbor?.querySelector("button") ?? heading.current)?.focus();
     setToast({ message: "削除しました" });
   }
@@ -218,7 +224,7 @@ export function FeedManager({
         ref={dialog}
         aria-labelledby="remove-title"
         aria-describedby="remove-feed"
-        onClose={() => setPending(undefined)}
+        onCancel={() => setPending(undefined)}
       >
         <h2 id="remove-title">フィードを削除しますか？</h2>
         <p id="remove-feed">
@@ -231,7 +237,7 @@ export function FeedManager({
           </p>
         )}
         <div className="remove-actions">
-          <button type="button" onClick={() => dialog.current?.close()}>
+          <button type="button" onClick={closeDialog}>
             キャンセル
           </button>
           <button
