@@ -139,19 +139,40 @@ for (const interrupt of [false, true]) {
         requests++;
         return route.fulfill({ json: ordered(ids.map(headline)) });
       });
-      if (interrupt)
-        await page.addInitScript(() => {
-          const watch = new MutationObserver(() => {
-            if (document.querySelector(".headlines li")) {
-              watch.disconnect();
-              window.dispatchEvent(new WheelEvent("wheel"));
-            }
-          });
-          watch.observe(document, { subtree: true, childList: true });
-        });
       await page.goto("/");
       if (interrupt) {
+        // Keep the cached first page visible until the user has scrolled.
+        await expectBoundary(page, "A");
+        await expectBottom(page);
+        expect(requests).toBe(2);
+        requests = 0;
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await page.route("**/api/feed", async (route) => {
+          await gate;
+          await route.fallback();
+        });
+        await page.reload();
         await expect(page.locator("li")).toHaveCount(20);
+        await page.mouse.wheel(0, 350);
+        await expect
+          .poll(() => page.evaluate(() => scrollY))
+          .toBeGreaterThan(0);
+        // Browser scroll anchoring compensates when the updating label disappears.
+        const anchor = page.getByRole("button", {
+          name: "見出し 4",
+          exact: true,
+        });
+        await expect(anchor).toBeInViewport();
+        const top = () =>
+          anchor.evaluate((el) => el.getBoundingClientRect().top);
+        const before = await top();
+        release();
+        await expect.poll(() => saved(page)).toBe("0");
+        await expect(page.locator("li")).toHaveCount(20);
+        await expect.poll(top).toBe(before);
         await page.mouse.wheel(0, 10000);
         await expectBoundary(page, "A");
         await expect(
