@@ -176,8 +176,8 @@ footer {
 .no-image {
   display: grid;
   place-items: center;
-  background: #f1f3f5;
-  color: #636d79;
+  background: #e2e2e2;
+  color: #585f69;
   font-size: 0.75rem;
   font-weight: 400;
 }
@@ -317,6 +317,7 @@ footer {
   font-size: 0.9rem;
 }
 .feeds form button {
+  width: 100%;
   background: #254f91;
   color: white;
   min-width: 4.5rem;
@@ -324,7 +325,8 @@ footer {
 .headlines button:hover {
   text-decoration: underline;
 }
-.feeds button:disabled {
+.feeds button:disabled,
+.feeds button[aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;
 }
@@ -351,22 +353,72 @@ footer {
 .feeds li > div {
   min-width: 0;
 }
-.feeds li:has(.remove-actions) {
-  flex-wrap: wrap;
+.feeds .failed,
+#feed-errors {
+  color: #a33127;
+}
+#feed-errors:not(:empty) {
+  margin-top: 0.65rem;
+  white-space: pre-line;
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+.feeds textarea[aria-invalid] {
+  border-color: #a33127;
+}
+.feed-toast {
+  position: fixed;
+  inset-inline: 1rem;
+  bottom: calc(var(--nav-height, 0px) + 0.75rem);
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.feeds .feed-toast span {
+  padding: 0.7rem 1rem;
+  border-radius: 0.65rem;
+  font-size: 0.875rem;
+  color: white;
+  background: #263449;
+  box-shadow: 0 3px 12px #22304425;
+}
+.feeds dialog {
+  box-sizing: border-box;
+  width: min(23rem, 100% - 2rem);
+  max-height: calc(100dvh - 2rem);
+  border: 0;
+  border-radius: 1rem;
+  padding: 1.25rem;
+  color: inherit;
+  box-shadow: 0 12px 48px #19202c33;
+}
+html:has(.feeds dialog:modal) {
+  overflow: hidden;
+}
+.feeds dialog::backdrop {
+  background: #121b2b66;
+}
+.feeds dialog h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+#remove-feed {
+  margin: 1rem 0 1.25rem;
+  max-height: min(36dvh, 12rem);
+  overflow: auto;
+  font-size: 0.925rem;
 }
 .remove-actions {
-  margin-left: auto;
+  justify-content: flex-end;
 }
-.feeds .failed,
+.feeds .remove-actions button {
+  flex: 1;
+}
 .feeds .remove {
-  color: #ac3027;
-}
-.feeds [role="status"] {
-  white-space: pre-line;
-  padding: 0.75rem;
-  border-radius: 0.6rem;
-  background: #e1ecff;
-  color: #254f91;
+  background: #ac3027;
+  color: white;
+  border-color: transparent;
 }
 @media (max-width: 420px) {
   main {
