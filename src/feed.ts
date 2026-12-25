@@ -20,11 +20,11 @@ export function feedUrl(input: string) {
   return url.href;
 }
 
-export function parseSubscription(
-  xml: string,
-  source: string,
-  excerpt = false,
-): FeedResult {
+function articleText(content: string, summary?: string) {
+  return feedText(content, 8000) || feedText(summary, 8000);
+}
+
+export function parseSubscription(xml: string, source: string): FeedResult {
   const parser = new SaxesParser({ xmlns: true });
   const stack: { name: string; base: string; english: boolean }[] = [];
   const items: Headline[] = [];
@@ -154,9 +154,7 @@ export function parseSubscription(
       url,
       title: headline,
       publisher: "",
-      summary: excerpt
-        ? feedText(item.summary, 400)
-        : feedText(item.content, 8000) || feedText(item.summary, 8000),
+      summary: articleText(item.content, item.summary),
       thumbnailUrl,
       publishedAt: Number.isFinite(time) ? new Date(time).toISOString() : "",
       language: item.english ? "en" : undefined,
@@ -193,7 +191,7 @@ export async function readFeed(input: string): Promise<FeedResult> {
     if (error instanceof TypeError) throw new BrowserNetworkError();
     throw error;
   });
-  return decodeFeed(response, url, false);
+  return decodeFeed(response, url);
 }
 
 export async function boundedText(
@@ -229,7 +227,6 @@ export async function boundedText(
 export async function decodeFeed(
   response: Response,
   url: string,
-  excerpt: boolean,
 ): Promise<FeedResult> {
   const type = response.headers.get("content-type")?.split(";")[0].trim();
   if (
@@ -246,7 +243,7 @@ export async function decodeFeed(
     throw new Error("Feed unavailable");
   }
   const xml = await boundedText(response.body, maxBytes);
-  const result = parseSubscription(xml, url, excerpt);
+  const result = parseSubscription(xml, url);
   const source = sources.find((s) => s.feedUrl === url);
   if (source) {
     result.title = `${source.publisher} · ${source.league}`;
@@ -256,9 +253,7 @@ export async function decodeFeed(
       xml,
       source,
       (item, content, _author, _image, description) => {
-        item.summary = excerpt
-          ? feedText(description, 400)
-          : feedText(content, 8000);
+        item.summary = articleText(content, description);
       },
       () => {
         filtered = true;

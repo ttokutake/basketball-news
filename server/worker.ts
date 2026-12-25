@@ -97,7 +97,7 @@ export async function relay(
       });
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
     const response = await get(target, signal);
-    const data = await decodeFeed(response, target.href, true);
+    const data = await decodeFeed(response, target.href);
     return Response.json(data, { headers });
   } catch {
     return reject(502);

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, expect, test, vi } from "vitest";
-import { cbsFeed } from "../src/feed";
+import { cbsFeed, readFeed } from "../src/feed";
 import { sources } from "./sources";
 import handler from "./worker";
 
@@ -11,7 +11,7 @@ const serve = (req: Request) => handler.fetch(req, env);
 const origin = "https://reader.example.org";
 const feed = "https://feeds.example.org/news.xml";
 const path = `${origin}/api/feed`;
-const xml = `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>News</title><item><title>Story</title><link>https://feeds.example.org/1</link><description><![CDATA[<script>hidden</script><img src="https://metadata.google.internal/p"/><img src="https://cdn.example.net/photo.jpg"/><p>${"x".repeat(500)}</p>]]></description><content:encoded>PRIVATE BODY</content:encoded></item></channel></rss>`;
+const xml = `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>News</title><item><title>Story</title><link>https://feeds.example.org/1</link><description>Teaser···</description><content:encoded><![CDATA[<script>hidden</script><img src="https://metadata.google.internal/p"/><img src="https://cdn.example.net/photo.jpg"/><p>${"x".repeat(8001)}</p>]]></content:encoded></item></channel></rss>`;
 const atom =
   '<feed xmlns="http://www.w3.org/2005/Atom"><title>Posts</title><entry><title>New</title><link href="/post"/><summary>Summary</summary></entry></feed>';
 function request(
@@ -107,7 +107,7 @@ test("rejects non-public destinations, aliases, secret query strings and noncano
   expect(get).not.toHaveBeenCalled();
 });
 
-test("fetches the feed once, forwards no credentials, returns only normalized JSON excerpts and never follows links", async () => {
+test("fetches the feed once, forwards no credentials, returns normalized feed text and never follows links", async () => {
   const get = vi
     .fn()
     .mockResolvedValueOnce(response())
@@ -122,11 +122,11 @@ test("fetches the feed once, forwards no credentials, returns only normalized JS
   const body = await r.json();
   expect(body.items[0]).toMatchObject({
     title: "Story",
-    summary: `${"x".repeat(400)}…`,
+    summary: `${"x".repeat(8000)}…`,
     thumbnailUrl: "https://cdn.example.net/photo.jpg",
   });
   expect(JSON.stringify(body)).not.toMatch(
-    /PRIVATE|hidden|<img|<script|rssContent/,
+    /Teaser|hidden|<img|<script|rssContent/,
   );
   expect(get).toHaveBeenCalledExactlyOnceWith(feed, {
     method: "GET",
@@ -144,6 +144,36 @@ test("fetches the feed once, forwards no credentials, returns only normalized JS
     summary: "Summary",
   });
   expect(log).not.toHaveBeenCalled();
+});
+
+test("direct and relayed RSS and Atom use the same safe body or fallback", async () => {
+  const fullAtom = atom.replace(
+    "</entry>",
+    '<content type="html"><![CDATA[<p>First</p><iframe>hidden</iframe><p>Last</p>]]></content></entry>',
+  );
+  for (const [data, mime, expected] of [
+    [xml, "application/rss+xml", `${"x".repeat(8000)}…`],
+    [atom, "application/atom+xml", "Summary"],
+    [
+      fullAtom.replace(
+        "<p>First</p><iframe>hidden</iframe><p>Last</p>",
+        "<script>hidden</script>",
+      ),
+      "application/atom+xml",
+      "Summary",
+    ],
+    [fullAtom, "application/atom+xml", "First\nLast"],
+    [
+      atom.replace("<summary>Summary</summary>", ""),
+      "application/atom+xml",
+      "",
+    ],
+  ]) {
+    vi.stubGlobal("fetch", async () => response(data, mime));
+    const direct = await readFeed(feed);
+    expect(direct.items[0].summary).toBe(expected);
+    expect(await (await serve(request())).json()).toEqual(direct);
+  }
 });
 
 test("rejects HTTP refusals, redirects, HTML, DTD, partial and oversized or malformed feeds without returning upstream data", async () => {
@@ -192,15 +222,27 @@ test("preserves the domestic categories, article IDs, image and summary in the r
   for (const s of sources) {
     const url = `${s.articleOrigin + s.articlePathPrefix}1`;
     const item = `<item><category>Bリーグ</category><title>News</title><link>${url}</link><pubDate>Thu, 10 Dec 2026 03:00:00 GMT</pubDate><description><![CDATA[<img src="/thumb.jpg">Excerpt]]></description></item>`;
-    get.mockResolvedValueOnce(
-      response(`<rss><channel>${item}</channel></rss>`),
-    );
-    const data = await (await serve(request({ feed: s.feedUrl }))).json();
-    expect(data.items[0]).toMatchObject({
-      id: `${s.id}:${url}`,
-      summary: "Excerpt",
-      thumbnailUrl: `${s.articleOrigin}/thumb.jpg`,
-    });
+    for (const [content, expected] of [
+      ["", "Excerpt"],
+      ["<script>hidden</script>", "Excerpt"],
+      ["<p>Full story</p><script>hidden</script>", "Full story"],
+    ]) {
+      const entry = content
+        ? item.replace(
+            "</item>",
+            `<content:encoded><![CDATA[${content}]]></content:encoded></item>`,
+          )
+        : item;
+      const rss = `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>${entry}</channel></rss>`;
+      get.mockImplementation(async () => response(rss));
+      const data = await (await serve(request({ feed: s.feedUrl }))).json();
+      expect(data).toEqual(await readFeed(s.feedUrl));
+      expect(data.items[0]).toMatchObject({
+        id: `${s.id}:${url}`,
+        summary: expected,
+        thumbnailUrl: `${s.articleOrigin}/thumb.jpg`,
+      });
+    }
   }
 });
 
