@@ -62,6 +62,7 @@ function useNews(
   return {
     value,
     status,
+    retrying: attempt > 0 && (status === "loading" || status === "updating"),
     retry: () => {
       setStatus(value ? "updating" : "loading");
       setAttempt(attempt + 1);
@@ -70,25 +71,66 @@ function useNews(
 }
 
 function RequestStatus({
-  status,
-  retry,
+  news,
+  feeds,
+  first,
 }: {
-  status: string;
-  retry: () => void;
+  news: ReturnType<typeof useNews>;
+  feeds: Subscription[];
+  first: boolean;
 }) {
-  if (status === "ready") return null;
-  if (status === "error") {
-    return (
-      <p role="status">
-        取得できませんでした。{" "}
-        <button type="button" onClick={retry}>
+  const { status, value, retry, retrying } = news;
+  const empty = first && !value?.items.length;
+  const failed = first && status === "ready" ? value?.unavailable : undefined;
+  if (status === "ready" && !failed?.length)
+    return empty ? <p>表示できる記事はありません。</p> : null;
+
+  const notice = retrying || status === "error" || Boolean(failed?.length);
+  let message = status === "loading" ? "読み込み中…" : "更新中…";
+  let detail = "";
+  if (failed?.length) {
+    message = "取得できなかった配信元";
+    if (failed.length > 1) message += `（${failed.length}件）`;
+    detail = failed
+      .map((url) => feeds.find((feed) => feed.url === url)?.title || url)
+      .join("、");
+  } else if (status === "error") {
+    if (empty) {
+      message = "記事を取得できませんでした";
+      detail = "しばらくしてからもう一度お試しください。";
+    } else if (value?.items.length) {
+      message = "記事を更新できませんでした";
+      detail = "前回の記事を表示しています";
+    } else {
+      message = "続きを取得できませんでした";
+    }
+  }
+
+  return (
+    <div
+      className={
+        notice ? (empty ? "empty news-notice" : "news-notice") : undefined
+      }
+    >
+      <div role="status" aria-atomic="true">
+        {notice ? <strong>{message}</strong> : <p>{message}</p>}
+        {detail && (
+          <span className="news-detail" title={detail}>
+            {detail}
+          </span>
+        )}
+      </div>
+      {notice && (
+        <button
+          type="button"
+          className="news-retry"
+          aria-disabled={retrying}
+          onClick={retrying ? undefined : retry}
+        >
           再試行
         </button>
-      </p>
-    );
-  }
-  return (
-    <p role="status">{status === "loading" ? "読み込み中…" : "更新中…"}</p>
+      )}
+    </div>
   );
 }
 
@@ -362,19 +404,7 @@ function NewsView({
 
   return (
     <>
-      <RequestStatus {...news} />
-      {!after && Boolean(news.value?.unavailable.length) && (
-        <p role="status">
-          取得できなかった配信元{" "}
-          {news.value?.unavailable
-            .map((name) => feeds.find((f) => f.url === name)?.title ?? name)
-            .join("、")}{" "}
-          <button type="button" onClick={news.retry}>
-            再試行
-          </button>
-        </p>
-      )}
-      {!after && items?.length === 0 && <p>表示できる記事はありません。</p>}
+      <RequestStatus news={news} feeds={feeds} first={!after} />
       <ul className="headlines">
         {items?.map((item) => (
           <li
