@@ -1,3 +1,5 @@
+import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Headline } from "../src/news";
 import {
@@ -35,6 +37,14 @@ test.beforeEach(async ({ page }) => {
     route.fulfill({ json: { items: fixtures, title: "News" } }),
   );
   await page.route("**/images/test.svg*", (route) => route.fulfill(thumbnail));
+});
+
+test("Wrangler points to the tested Worker and built site", () => {
+  const { main, assets } = JSON.parse(readFileSync("wrangler.jsonc", "utf8"));
+  expect(realpathSync(main)).toBe(realpathSync("server/worker.ts"));
+  expect(realpathSync(join(assets.directory, "index.html"))).toBe(
+    realpathSync("dist/index.html"),
+  );
 });
 
 test("opens in-app articles without further upstream requests at mobile width", async ({
