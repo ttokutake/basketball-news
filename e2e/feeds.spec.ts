@@ -644,7 +644,11 @@ test("CBS never falls back to the relay when a direct request fails", async ({
   await expect(page.locator(".headlines button")).toHaveCount(2);
   failed = true;
   await page.reload();
-  await expect(page.getByText(/取得できなかった配信元.*CBS NBA/)).toBeVisible();
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: /取得できなかった配信元.*CBS NBA/ }),
+  ).toBeVisible();
   await expect(page.getByText("今日のニュース")).toBeVisible();
   await expect(page.getByText("Game report")).toHaveCount(0);
   failed = false;
@@ -652,6 +656,67 @@ test("CBS never falls back to the relay when a direct request fails", async ({
   await expect(page.getByText("Game report")).toHaveCount(1);
   await expect.poll(() => queries.length).toBe(12);
   expect(queries.every((q) => savedFeeds.some((f) => f.url === q))).toBe(true);
+});
+
+test("uses one retry through partial, total and recovered refreshes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const longTitle = "Long".repeat(25);
+  await withSavedFeeds(page, [
+    savedFeeds[0],
+    { ...savedFeeds[1], title: longTitle },
+  ]);
+  const story = {
+    id: "1",
+    title: "News story",
+    publishedAt: "2026-12-09T02:00:00Z",
+    publisher: "News",
+    url: "https://example.org/1",
+  };
+  let phase = "empty";
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route("**/api/feed", async (route) => {
+    if (phase === "offline") await pending;
+    if (
+      phase === "offline" ||
+      (phase !== "ok" &&
+        route.request().postDataJSON().feed !== savedFeeds[0].url)
+    )
+      return route.fulfill({ status: 502 });
+    return route.fulfill({ json: ordered(phase === "empty" ? [] : [story]) });
+  });
+  await page.goto("/");
+  const retry = page.getByRole("button", { name: "再試行" });
+  const article = page.getByText(story.title);
+  await expect(retry).toBeInViewport();
+  await expect(page.getByText("表示できる記事はありません。")).toHaveCount(0);
+  phase = "partial";
+  await retry.click();
+  await expect(article).toBeVisible();
+  await expect(page.getByText(longTitle)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    320,
+  );
+  const top = (await article.boundingBox())?.y;
+  phase = "offline";
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(retry).toBeDisabled();
+  await expect(retry).toBeFocused();
+  expect((await article.boundingBox())?.y).toBe(top);
+  resume();
+  await expect(page.getByText("前回の記事を表示しています")).toBeVisible();
+  await expect(retry).toHaveCount(1);
+  await expect(retry).toBeFocused();
+  expect((await article.boundingBox())?.y).toBe(top);
+  phase = "ok";
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect(article).toBeVisible();
 });
 
 test("switches between direct and relay on CORS changes without editing subscriptions", async ({
