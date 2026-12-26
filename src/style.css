@@ -234,7 +234,15 @@ footer {
   font-size: 0.925rem;
   text-wrap: balance;
 }
-.empty a {
+.news-retry {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: #254f91;
+  font-weight: 600;
+}
+.empty a,
+.empty .news-retry {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
@@ -243,6 +251,66 @@ footer {
   background: #254f91;
   color: white;
   text-decoration: none;
+}
+
+.news-notice {
+  color: #49505d;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.news-notice strong {
+  color: #343b46;
+  font-weight: 600;
+}
+.news-detail {
+  display: block;
+}
+.news-notice:where(.empty) > div {
+  min-height: 3.5rem;
+}
+.empty .news-detail {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.news-notice.empty strong {
+  display: block;
+  font-size: 1.1rem;
+  margin-bottom: 0.5rem;
+}
+.empty .news-retry {
+  margin-top: 1rem;
+  font-size: 1rem;
+}
+.news-retry[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+.news-retry:hover:not([aria-disabled="true"]) {
+  text-decoration: underline;
+}
+.news-notice:not(.empty) {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+  padding: 0.35rem 0.25rem 0.35rem 0.8rem;
+  background: #edf0f4;
+  border-radius: 0.65rem;
+}
+.news-notice > div {
+  min-width: 0;
+  flex: 1;
+}
+.news-notice:not(.empty) .news-detail {
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.news-notice + .headlines {
+  margin-top: 0.25rem;
 }
 
 .reader-header,

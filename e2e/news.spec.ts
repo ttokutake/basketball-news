@@ -100,6 +100,7 @@ test("keeps a cached list visible when a refresh fails", async ({ page }) => {
   await page.route("**/api/feed", (route) => route.fulfill({ status: 502 }));
   await page.reload();
   await expect(page.getByRole("button", { name: "再試行" })).toBeVisible();
+  await expect(page.getByText("前回の記事を表示しています")).toBeVisible();
   await title.click();
   await expect(page.getByText("チームは残り時間を守り切った。")).toBeVisible();
 });
